@@ -1,0 +1,9 @@
+{"code":"5012345678901","brands":"Tango","product_name":"Orange","quantity":"2 L","categories_tags":["en:beverages","en:sodas"],"image_front_url":"https://example.com/tango-orange.jpg","nutriments":{"sugars_100g":4.5}}
+{"code":"5012345678902","brands":"Tango","product_name":"Orange Sugar Free","quantity":"2 L","categories_tags":["en:beverages","en:sodas"],"image_front_url":"https://example.com/tango-sugar-free.jpg","nutriments":{"sugars_100g":0.1}}
+{"code":"5012345678903","brands":"Tango","product_name":"Cherry","quantity":"2 L","categories_tags":["en:beverages","en:sodas"]}
+{"code":"5012345678904","brands":"7up","product_name":"7up","quantity":"2 L","categories_tags":["en:beverages","en:sodas"]}
+{"code":"5012345678905","brands":"Lilt","product_name":"Zero Pineapple and Grapefruit","quantity":"2 L","categories_tags":["en:beverages","en:sodas"]}
+{"code":"5012345678906","brands":"Sprite","product_name":"Sprite","quantity":"2 L","categories_tags":["en:beverages","en:sodas"]}
+{"code":"5012345678907","brands":"Sprite","product_name":"Sprite Zero","quantity":"2 L","categories_tags":["en:beverages","en:sodas"]}
+{"code":"5012345678908","brands":"Fanta","product_name":"Orange","quantity":"2 L","categories_tags":["en:beverages","en:sodas"]}
+{"code":"000111","brands":"Kellogg's","product_name":"Corn Flakes","quantity":"500 g","categories_tags":["en:breakfast-cereals"]}

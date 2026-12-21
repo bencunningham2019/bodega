@@ -1,0 +1,14 @@
+xai-sdk
+python-dotenv
+pydantic
+fastapi
+uvicorn
+python-multipart
+psycopg[binary]
+sqlalchemy
+alembic
+httpx
+pillow
+numpy
+pyarrow
+pytest

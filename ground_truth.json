@@ -1,0 +1,13 @@
+{
+  "photo": "photos/shelfTest2.jpg",
+  "beverages": [
+    {"brand": "Tango", "product_name": "Orange"},
+    {"brand": "Tango", "product_name": "Orange", "variant": "Sugar Free"},
+    {"brand": "Tango", "product_name": "Cherry"},
+    {"brand": "7up", "product_name": "7up"},
+    {"brand": "Lilt", "product_name": "Pineapple and Grapefruit", "variant": "Zero"},
+    {"brand": "Sprite", "product_name": "Sprite"},
+    {"brand": "Sprite", "product_name": "Sprite", "variant": "Zero"},
+    {"brand": "Fanta", "product_name": "Orange"}
+  ]
+}
