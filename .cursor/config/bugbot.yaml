@@ -1,0 +1,18 @@
+# Read from the PR base branch (main). Install the Cursor GitHub App and
+# enable Bugbot for this repo in the dashboard for reviews to run.
+version: 1
+
+triggers:
+  drafts: true
+  frequency: everyPush
+
+review:
+  effort: default
+  incremental: true
+
+prSummary:
+  mode: comment
+  riskScore: true
+
+autofix:
+  mode: disabled
