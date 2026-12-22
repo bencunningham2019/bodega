@@ -19,6 +19,9 @@ from sqlalchemy.types import JSON
 
 load_dotenv()
 
+_ENGINES: dict[str, Any] = {}
+_SESSION_FACTORIES: dict[str, Any] = {}
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -94,14 +97,25 @@ def make_engine(url: Optional[str] = None):
     resolved = url or database_url()
     if not resolved:
         raise RuntimeError("DATABASE_URL is not set")
-    connect_args = {}
-    if resolved.startswith("sqlite"):
-        connect_args["check_same_thread"] = False
-    return create_engine(resolved, pool_pre_ping=True, connect_args=connect_args)
+    engine = _ENGINES.get(resolved)
+    if engine is None:
+        connect_args = {}
+        if resolved.startswith("sqlite"):
+            connect_args["check_same_thread"] = False
+        engine = create_engine(resolved, pool_pre_ping=True, connect_args=connect_args)
+        _ENGINES[resolved] = engine
+    return engine
 
 
 def make_session_factory(url: Optional[str] = None):
-    return sessionmaker(bind=make_engine(url), expire_on_commit=False)
+    resolved = url or database_url()
+    if not resolved:
+        raise RuntimeError("DATABASE_URL is not set")
+    factory = _SESSION_FACTORIES.get(resolved)
+    if factory is None:
+        factory = sessionmaker(bind=make_engine(resolved), expire_on_commit=False)
+        _SESSION_FACTORIES[resolved] = factory
+    return factory
 
 
 def init_db(url: Optional[str] = None) -> None:

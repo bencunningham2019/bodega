@@ -5,11 +5,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 from PIL import Image, ImageFilter
 
-from db import init_db, make_session_factory
-from match import best_match, load_candidates
-from quality import assess_image
+from api.db import init_db, make_session_factory
+from api.match import best_match, load_candidates
+from api.quality import assess_image
 from scripts.import_off_beverages import import_dump, is_beverage, purge_non_beverages
-from step2 import Beverage, Category, ShelfScan
+from api.vision import Beverage, Category, ShelfScan
 
 
 FIXTURE = Path("tests/fixtures/off_beverages_sample.jsonl")
@@ -39,7 +39,7 @@ def test_purge_non_beverages_keeps_tagged_drinks(tmp_path):
     init_db(url)
     from datetime import datetime, timezone
 
-    from db import Sku, make_session_factory
+    from api.db import Sku, make_session_factory
 
     Session = make_session_factory(url)
     with Session() as session:
@@ -107,7 +107,13 @@ def catalog_session(tmp_path):
 
 
 def _match(session, brand, product, variant=None, size=None):
-    candidates = load_candidates(session, brand)
+    candidates = load_candidates(
+        session,
+        brand,
+        product_name=product,
+        variant=variant,
+        size=size,
+    )
     return best_match(brand, product, variant, size, candidates)
 
 
@@ -136,9 +142,48 @@ def test_sugar_free_does_not_collapse_to_regular_orange(catalog_session):
     assert regular["sku"]["off_code"] == "5012345678901"
 
 
+def test_load_candidates_filters_by_brand(catalog_session):
+    from api.db import Sku
+
+    catalog_size = catalog_session.query(Sku).count()
+    candidates = load_candidates(catalog_session, "Sprite")
+    codes = {row["off_code"] for row in candidates}
+    assert catalog_size == 8
+    assert "5012345678906" in codes
+    assert "5012345678907" in codes
+    assert "5012345678908" not in codes
+    assert len(candidates) < catalog_size
+    assert all("nutriments" not in row for row in candidates)
+
+
+def test_load_candidates_finds_alias_only_sku(catalog_session):
+    from datetime import datetime, timezone
+
+    from api.db import Sku, SkuAlias
+
+    sku = Sku(
+        off_code="alias-only-sprite",
+        brand="House Cola",
+        product_name="Clear soda",
+        quantity="2 L",
+        categories="en:beverages,en:sodas",
+        search_text="house cola clear soda 2 l",
+        source="dump",
+        updated_at=datetime.now(timezone.utc),
+    )
+    catalog_session.add(sku)
+    catalog_session.flush()
+    catalog_session.add(SkuAlias(sku_id=sku.id, alias="Sprite"))
+    catalog_session.commit()
+
+    candidates = load_candidates(catalog_session, "Sprite")
+    codes = {row["off_code"] for row in candidates}
+    assert "alias-only-sprite" in codes
+
+
 def test_off_client_success_and_errors():
     import httpx
-    import off_client
+    from api import off_client
 
     off_client.BUDGET = off_client.OffBudget(per_minute=10, daily_cap=200)
 
@@ -192,7 +237,7 @@ def test_off_client_success_and_errors():
 
 
 def test_cascade_escalates_on_low_confidence():
-    from scan import analyze_cascade
+    from api.scan import analyze_cascade
 
     low = ShelfScan(
         beverages=[
@@ -232,7 +277,7 @@ def test_cascade_escalates_on_low_confidence():
 
 
 def test_cascade_keeps_low_when_confident():
-    from scan import analyze_cascade
+    from api.scan import analyze_cascade
 
     confident = ShelfScan(
         beverages=[
@@ -265,7 +310,7 @@ def test_analyze_status_codes_and_db_down():
     from fastapi import HTTPException, UploadFile
     from starlette.datastructures import Headers
 
-    import app as api_app
+    from api import app as api_app
 
     def make_upload(filename, content, content_type):
         return UploadFile(file=io.BytesIO(content), filename=filename, headers=Headers({"content-type": content_type}))
@@ -308,7 +353,7 @@ def test_analyze_status_codes_and_db_down():
             "rejected": False,
         }
         with patch.dict(os.environ, {"XAI_API_KEY": "test-key"}), patch.object(api_app, "run_scan", return_value=fake), patch(
-            "scan.database_url", return_value=None
+            "api.scan.database_url", return_value=None
         ):
             result = await api_app.analyze_photo(make_upload("ok.jpg", photo, "image/jpeg"))
             assert result.route_tier == "low"
@@ -318,7 +363,7 @@ def test_analyze_status_codes_and_db_down():
 
 
 def test_scan_survives_off_rate_limit(catalog_session):
-    from scan import match_beverage
+    from api.scan import match_beverage
 
     beverage = Beverage(
         brand="UnknownBrand",
@@ -327,7 +372,7 @@ def test_scan_survives_off_rate_limit(catalog_session):
         container="bottle",
         confidence=0.9,
     )
-    with patch("scan.search_products", return_value={"ok": False, "skipped": True, "reason": "http_429", "products": []}):
+    with patch("api.scan.search_products", return_value={"ok": False, "skipped": True, "reason": "http_429", "products": []}):
         result = match_beverage(catalog_session, beverage)
     assert result["match_status"] == "off_skipped"
     assert result["off_reason"] == "http_429"

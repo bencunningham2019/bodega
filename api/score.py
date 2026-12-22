@@ -90,14 +90,14 @@ def main() -> None:
     parser.add_argument(
         "truth_path",
         nargs="?",
-        default="ground_truth.json",
-        help="Path to ground truth JSON (default: ground_truth.json)",
+        default="eval/ground_truth.json",
+        help="Path to ground truth JSON (default: eval/ground_truth.json)",
     )
     parser.add_argument(
         "pred_path",
         nargs="?",
-        default="last_scan.json",
-        help="Path to predicted scan JSON (default: last_scan.json)",
+        default="artifacts/last_scan.json",
+        help="Path to predicted scan JSON (default: artifacts/last_scan.json)",
     )
     parser.add_argument(
         "--threshold",
