@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+.env
+.env.local
+data/*.gz
+data/*.jsonl
+data/*.parquet
+data/*.csv
+bodega.db
