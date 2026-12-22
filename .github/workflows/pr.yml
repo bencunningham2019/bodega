@@ -14,10 +14,11 @@ jobs:
     name: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          # PR merge SHAs are not always fetchable; use the branch tip instead.
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # This repo uses SHA-256. checkout@v4 inits SHA-1 and cannot fetch
+          # 64-char commit IDs. Use the branch name, not a merge SHA.
+          ref: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
