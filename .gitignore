@@ -227,4 +227,7 @@ data/*.gz
 data/*.jsonl
 data/*.parquet
 data/*.csv
-bodega.db
+data/*.db
+artifacts/*
+!artifacts/.gitkeep
+.DS_Store

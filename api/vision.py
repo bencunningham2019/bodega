@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from xai_sdk import Client
 from xai_sdk.chat import image, system, user
 
-from step1 import to_data_url
+from api.image import to_data_url
 
 load_dotenv()
 MODEL = os.getenv("GROK_MODEL", "grok-4.7")
@@ -187,7 +187,8 @@ def main() -> None:
     )
     for bev in scan.beverages:
         print(format_beverage(bev))
-    out_path = Path("last_scan.json")
+    out_path = Path("artifacts/last_scan.json")
+    out_path.parent.mkdir(exist_ok=True)
     out_path.write_text(scan.model_dump_json(indent=2) + "\n", encoding="utf-8")
     print(f"\nSaved {len(scan.beverages)} unique beverages to {out_path}")
     print(format_usage(usage))

@@ -18,8 +18,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from sqlalchemy import delete, func, or_, select, update
 
-from db import Sighting, Sku, SkuAlias, database_url, init_db, make_session_factory
-from match import norm
+from api.db import Sighting, Sku, SkuAlias, database_url, init_db, make_session_factory
+from api.match import norm
 
 load_dotenv()
 

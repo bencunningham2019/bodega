@@ -5,7 +5,7 @@ from alembic import context
 from dotenv import load_dotenv
 from sqlalchemy import engine_from_config, pool
 
-from db import Base, database_url
+from api.db import Base, database_url
 
 load_dotenv()
 

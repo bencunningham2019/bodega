@@ -6,8 +6,8 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from scan import run_scan
-from step2 import Beverage
+from api.scan import run_scan
+from api.vision import Beverage
 
 load_dotenv()
 

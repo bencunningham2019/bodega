@@ -14,7 +14,11 @@ jobs:
     name: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          # SHA-256 repo needs checkout v7. Use GitHub pull refs on this
+          # repository so fork PRs do not require cloning the head repo.
+          ref: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.number) || github.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

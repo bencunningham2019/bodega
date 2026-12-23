@@ -5,12 +5,12 @@ from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
-from db import Scan, Sighting, Sku, database_url, init_db, make_session_factory
-from match import best_match, load_candidates, sku_query_text, sku_to_dict
-from off_client import build_query, search_products
-from quality import assess_image
-from step1 import bytes_to_data_url
-from step2 import Beverage, ShelfScan, analyze_with_usage, format_beverage, format_usage
+from api.db import Scan, Sighting, Sku, database_url, make_session_factory
+from api.match import best_match, load_candidates, norm, sku_query_text
+from api.off_client import build_query, search_products
+from api.quality import assess_image
+from api.image import bytes_to_data_url
+from api.vision import Beverage, ShelfScan, analyze_with_usage, format_beverage, format_usage
 
 
 CONFIDENCE_FLOOR = 0.75
@@ -49,14 +49,37 @@ def _session() -> Optional[Session]:
     if not url:
         return None
     try:
-        init_db(url)
         return make_session_factory(url)()
     except Exception as exc:
         print(f"[scan] database unavailable: {exc}")
         return None
 
 
-def match_beverage(session: Optional[Session], beverage: Beverage) -> dict[str, Any]:
+def _load_cached_candidates(
+    session: Session,
+    beverage: Beverage,
+    candidate_cache: Optional[dict[str, list[dict[str, Any]]]],
+) -> list[dict[str, Any]]:
+    cache_key = norm(beverage.brand)
+    if candidate_cache is not None and cache_key in candidate_cache:
+        return candidate_cache[cache_key]
+    candidates = load_candidates(
+        session,
+        beverage.brand,
+        product_name=beverage.product_name,
+        variant=beverage.variant,
+        size=beverage.size,
+    )
+    if candidate_cache is not None:
+        candidate_cache[cache_key] = candidates
+    return candidates
+
+
+def match_beverage(
+    session: Optional[Session],
+    beverage: Beverage,
+    candidate_cache: Optional[dict[str, list[dict[str, Any]]]] = None,
+) -> dict[str, Any]:
     result = {
         "brand": beverage.brand,
         "product_name": beverage.product_name,
@@ -73,7 +96,7 @@ def match_beverage(session: Optional[Session], beverage: Beverage) -> dict[str, 
     candidates: list[dict[str, Any]] = []
     if session is not None:
         try:
-            candidates = load_candidates(session, beverage.brand)
+            candidates = _load_cached_candidates(session, beverage, candidate_cache)
         except Exception as exc:
             result["off_reason"] = f"db_error:{exc}"
             candidates = []
@@ -125,7 +148,16 @@ def match_beverage(session: Optional[Session], beverage: Beverage) -> dict[str, 
                     )
                 )
         session.commit()
-        candidates = [sku_to_dict(sku) for sku in session.query(Sku).all()]
+        if candidate_cache is not None:
+            candidate_cache.pop(norm(beverage.brand), None)
+        catalog = _load_cached_candidates(session, beverage, candidate_cache)
+        seen = {item.get("off_code") for item in catalog}
+        candidates = list(catalog)
+        for product in products:
+            code = product.get("off_code")
+            if code and code not in seen:
+                candidates.append(product)
+                seen.add(code)
     else:
         candidates = products
 
@@ -203,9 +235,10 @@ def run_scan(
     scan, usage, effort = analyze_cascade(data_url, quality["status"], analyzer=analyzer)
     session = _session()
     matches = []
+    candidate_cache: dict[str, list[dict[str, Any]]] = {}
     try:
         for beverage in scan.beverages:
-            matches.append(match_beverage(session, beverage))
+            matches.append(match_beverage(session, beverage, candidate_cache))
         if session is not None:
             persist_scan(session, photo_path, photo_hash, quality, effort, usage, matches)
     except Exception as exc:
@@ -252,7 +285,9 @@ def main() -> None:
             f"{bev['confidence']:.2f} {bev['brand']} | {bev['product_name']} | "
             f"{bev.get('variant') or '-'} | {bev.get('size') or '-'}"
         )
-    Path("last_scan.json").write_text(json.dumps({"beverages": result["beverages"]}, indent=2) + "\n")
+    out_path = Path("artifacts/last_scan.json")
+    out_path.parent.mkdir(exist_ok=True)
+    out_path.write_text(json.dumps({"beverages": result["beverages"]}, indent=2) + "\n")
     if result.get("usage"):
         print(format_usage(result["usage"]))
     print(json.dumps(result["matches"], indent=2, default=str))
