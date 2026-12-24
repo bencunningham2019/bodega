@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from api.image import sniff_image_mime
 from api.scan import resolve_analyzer, run_scan
 
 
@@ -23,9 +24,11 @@ def main() -> None:
     args = parser.parse_args()
 
     path = Path(args.photo)
+    data = path.read_bytes()
     started = datetime.now(timezone.utc).isoformat()
     result = run_scan(
-        path.read_bytes(),
+        data,
+        mime=sniff_image_mime(data),
         photo_path=str(path),
         analyzer=resolve_analyzer(args.analyzer),
     )

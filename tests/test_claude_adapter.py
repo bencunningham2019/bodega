@@ -7,7 +7,7 @@ from api.claude_vision import (
     map_cascade_effort,
     payload_from_source,
 )
-from api.image import bytes_to_data_url
+from api.image import bytes_to_data_url, sniff_image_mime
 from api.scan import analyze_cascade, resolve_analyzer, run_scan
 from api.vision import Beverage, Category, ShelfScan, analyze_with_usage as grok_analyze
 
@@ -153,3 +153,60 @@ def test_run_scan_records_stage_timings_without_persist():
     assert result["matches"][0]["brand"] == "Fanta"
     assert result["matches"][0]["match_status"] == "off_skipped"
     assert timings["off_fallback_s"] >= 0
+
+
+def _png_bytes() -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+
+    buf = BytesIO()
+    Image.new("RGB", (32, 32), (20, 80, 140)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_sniff_image_mime_detects_png_and_jpeg():
+    jpeg = Path("photos/shelfTest2.jpg").read_bytes()
+    png = _png_bytes()
+    assert sniff_image_mime(jpeg) == "image/jpeg"
+    assert sniff_image_mime(png) == "image/png"
+
+
+def test_payload_from_mislabeled_png_data_url_uses_png_media_type():
+    png = _png_bytes()
+    mislabeled = bytes_to_data_url(png, "image/jpeg")
+    _b64, media_type, meta = payload_from_source(mislabeled)
+    assert media_type == "image/png"
+    assert meta["source"] == "data_url"
+
+
+def test_run_scan_encodes_png_with_png_mime():
+    captured = {}
+    confident = ShelfScan(
+        beverages=[
+            Beverage(
+                brand="Fanta",
+                product_name="Orange",
+                category=Category.soda,
+                container="bottle",
+                confidence=0.96,
+            )
+        ]
+    )
+
+    def analyzer(image_url, model=None, reasoning_effort=None):
+        captured["image_url"] = image_url
+        return confident, {
+            "model": "claude-opus-5-6",
+            "reasoning_effort": "medium",
+            "elapsed_s": 0.01,
+        }
+
+    png = _png_bytes()
+    with patch("api.scan.database_url", return_value=None), patch(
+        "api.scan.search_products",
+        return_value={"ok": False, "skipped": True, "reason": "test", "products": []},
+    ), patch("api.scan.assess_image", return_value={"status": "ok", "hints": [], "metrics": {}}):
+        run_scan(png, mime="image/jpeg", analyzer=analyzer)
+
+    assert captured["image_url"].startswith("data:image/png;base64,")

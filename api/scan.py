@@ -10,7 +10,7 @@ from api.db import Scan, Sighting, Sku, database_url, make_session_factory
 from api.match import best_match, load_candidates, norm, sku_query_text
 from api.off_client import build_query, search_products
 from api.quality import assess_image
-from api.image import bytes_to_data_url
+from api.image import bytes_to_data_url, sniff_image_mime
 from api.vision import Beverage, ShelfScan, analyze_with_usage, format_beverage, format_usage
 
 
@@ -295,6 +295,7 @@ def run_scan(
         }
 
     encode_t0 = time.perf_counter()
+    mime = sniff_image_mime(data, mime)
     data_url = bytes_to_data_url(data, mime)
     timings["image_encode_s"] = round(time.perf_counter() - encode_t0, 4)
 
@@ -396,8 +397,10 @@ def main() -> None:
     args = parser.parse_args()
 
     path = Path(args.photo)
+    data = path.read_bytes()
     result = run_scan(
-        path.read_bytes(),
+        data,
+        mime=sniff_image_mime(data),
         photo_path=str(path),
         analyzer=resolve_analyzer(args.analyzer),
     )

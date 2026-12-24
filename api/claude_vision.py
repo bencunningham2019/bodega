@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 from dotenv import load_dotenv
 
+from api.image import sniff_image_mime
 from api.vision import PROMPT, ShelfScan, _strip_json_fences
 
 CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-opus-5-6")
@@ -58,7 +59,7 @@ def map_cascade_effort(reasoning_effort: Optional[str]) -> str:
 def photo_payload(path: Path) -> tuple[str, str, dict[str, Any]]:
     data = path.read_bytes()
     b64 = base64.b64encode(data).decode("ascii")
-    media_type = "image/jpeg"
+    media_type = sniff_image_mime(data)
     meta = {
         "path": str(path),
         "bytes": len(data),
@@ -77,7 +78,8 @@ def payload_from_source(source: str | Path) -> tuple[str, str, dict[str, Any]]:
     text = str(source)
     if text.startswith("data:") and ";base64," in text:
         header, b64 = text.split(",", 1)
-        media_type = header[5:].split(";")[0] or "image/jpeg"
+        declared = header[5:].split(";")[0] or "image/jpeg"
+        media_type = sniff_image_mime(base64.b64decode(b64), declared)
         meta = {
             "path": None,
             "source": "data_url",
