@@ -158,6 +158,10 @@ def match_beverage(
     if off.get("skipped"):
         result["match_status"] = "off_skipped"
         result["off_reason"] = off.get("reason")
+        if timings is not None:
+            timings["off_fallback_s"] = timings.get("off_fallback_s", 0.0) + (
+                time.perf_counter() - off_t0
+            )
         return result
 
     products = off.get("products") or []

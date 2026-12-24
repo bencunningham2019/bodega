@@ -151,3 +151,5 @@ def test_run_scan_records_stage_timings_without_persist():
     assert timings["persist_s"] == 0
     assert timings["wall_s"] >= timings["quality_s"]
     assert result["matches"][0]["brand"] == "Fanta"
+    assert result["matches"][0]["match_status"] == "off_skipped"
+    assert timings["off_fallback_s"] >= 0
