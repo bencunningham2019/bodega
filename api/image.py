@@ -9,6 +9,16 @@ from xai_sdk import Client
 from xai_sdk.chat import image, user
 
 
+def sniff_image_mime(data: bytes, fallback: str = "image/jpeg") -> str:
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return fallback or "image/jpeg"
+
+
 def bytes_to_data_url(data: bytes, mime: str = "image/jpeg") -> str:
     b64 = base64.b64encode(data).decode("utf-8")
     return f"data:{mime};base64,{b64}"
