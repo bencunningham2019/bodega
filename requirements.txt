@@ -1,4 +1,5 @@
 xai-sdk
+anthropic
 python-dotenv
 pydantic
 fastapi
