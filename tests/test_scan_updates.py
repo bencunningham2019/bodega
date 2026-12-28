@@ -596,5 +596,124 @@ def test_gatorlyte_line_does_not_match_regular_gatorade(tmp_path):
         cherry_hit = best_match("Gatorade", "Gatorlyte", "Cherry Lime", None, cherry)
         assert cherry_hit is not None
         assert cherry_hit["sku"]["off_code"] == "gatorlyte-brand-cherry"
+        plain = {
+            "off_code": "gatorlyte-plain",
+            "brand": "Gatorlyte",
+            "product_name": "Gatorlyte",
+            "quantity": "20 oz",
+            "search_text": "gatorlyte 20 oz",
+        }
+        assert score_candidate("Gatorade", "Gatorlyte", None, "20 oz", plain) >= 0.62
+        assert score_candidate("Gatorade", "Gatorlyte", "Zero Sugar", "20 oz", plain) == 0.0
+        zero = {
+            "off_code": "gatorlyte-zero",
+            "brand": "Gatorlyte",
+            "product_name": "Gatorlyte Zero",
+            "quantity": "20 oz",
+            "search_text": "gatorlyte zero 20 oz",
+        }
+        assert score_candidate("Gatorade", "Gatorlyte", "Zero Sugar", "20 oz", zero) >= 0.62
+        regular = {
+            "off_code": "gatorade-lemon",
+            "brand": "Gatorade",
+            "product_name": "Lemon Lime",
+            "quantity": "20 oz",
+            "search_text": "gatorade lemon lime 20 oz",
+        }
+        assert best_match("Gatorade", "Gatorlyte", "Lemon Lime", None, [regular]) is None
+    finally:
+        session.close()
+
+
+def test_product_line_tokens_do_not_authorize_another_brand():
+    wrong = {
+        "off_code": "wrong-green",
+        "brand": "Green Valley",
+        "product_name": "Sparkling Green Tea Lemon",
+        "quantity": "12 fl oz",
+        "search_text": "green valley sparkling green tea lemon 12 fl oz",
+    }
+    assert best_match("Arizona", "Sparkling Green Tea", "Lemon", "12 fl oz", [wrong]) is None
+    assert score_candidate("Arizona", "Sparkling Green Tea", "Lemon", "12 fl oz", wrong) == 0.0
+
+
+def test_one_word_product_line_accepts_compact_and_plural_spellings():
+    spaced = {
+        "off_code": "seven-up",
+        "brand": "Seven",
+        "product_name": "7 Up",
+        "quantity": "2 L",
+        "search_text": "seven 7 up 2 l",
+    }
+    cookie = {
+        "off_code": "brand-cookie",
+        "brand": "Brand",
+        "product_name": "Cookie",
+        "quantity": "12 fl oz",
+        "search_text": "brand cookie 12 fl oz",
+    }
+    assert score_candidate("Seven", "7up", None, "2 L", spaced) >= 0.62
+    assert score_candidate("Brand", "Cookies", None, None, cookie) >= 0.62
+    lemonade = {
+        "off_code": "brand-lemonade",
+        "brand": "Brand",
+        "product_name": "Lemonade",
+        "quantity": "12 fl oz",
+        "search_text": "brand lemonade 12 fl oz",
+    }
+    grapefruit = {
+        "off_code": "brand-grapefruit",
+        "brand": "Brand",
+        "product_name": "Grapefruit",
+        "quantity": "12 fl oz",
+        "search_text": "brand grapefruit 12 fl oz",
+    }
+    assert best_match("Brand", "Soda", "Lemon", None, [lemonade]) is None
+    assert best_match("Brand", "Soda", "Grape", None, [grapefruit]) is None
+
+
+def test_category_product_name_is_optional_when_catalog_stores_flavor():
+    kombucha = {
+        "off_code": "health-ade-mint",
+        "brand": "Health-Ade",
+        "product_name": "Mint Limeade",
+        "quantity": "16 fl oz",
+        "search_text": "health ade mint limeade 16 fl oz",
+    }
+    lemonade = {
+        "off_code": "brand-pink",
+        "brand": "Brand",
+        "product_name": "Pink",
+        "quantity": "12 fl oz",
+        "search_text": "brand pink 12 fl oz",
+    }
+    assert score_candidate("Health-Ade", "Kombucha", "Mint Limeade", None, kombucha) >= 0.62
+    assert score_candidate("Brand", "Lemonade", "Pink", None, lemonade) >= 0.62
+    lemon = {
+        "off_code": "brand-lemon",
+        "brand": "Brand",
+        "product_name": "Lemon",
+        "quantity": "12 fl oz",
+        "search_text": "brand lemon 12 fl oz",
+    }
+    assert best_match("Brand", "Lemonade", None, None, [lemon]) is None
+
+
+def test_flavor_window_keeps_product_line_brand(tmp_path):
+    rows = [_sku(f"kiwi-{index}", f"Other{index}", "Kiwi Sparkling") for index in range(1300)]
+    rows.append(_sku("gatorlyte-kiwi", "Gatorlyte", "Gatorlyte Rapid Rehydration Strawberry Kiwi", "20 oz"))
+    session = _session_with_rows(tmp_path, rows)
+    try:
+        candidates = load_candidates(
+            session,
+            "Gatorade",
+            product_name="Gatorlyte",
+            variant="Strawberry Kiwi",
+        )
+        codes = {row["off_code"] for row in candidates}
+        assert "gatorlyte-kiwi" in codes
+        hit = best_match("Gatorade", "Gatorlyte", "Strawberry Kiwi", None, candidates)
+        assert hit is not None
+        assert hit["sku"]["off_code"] == "gatorlyte-kiwi"
     finally:
         session.close()

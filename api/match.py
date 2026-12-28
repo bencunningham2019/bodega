@@ -63,6 +63,19 @@ STOP_TOKENS = DIET_TOKENS | SIZE_TOKENS | {
     "appears",
     "label",
 }
+# One-word categories may be omitted from a catalog name that already stores the flavor.
+CATEGORY_TOKENS = {
+    "kombucha",
+    "kombuchas",
+    "lemonade",
+    "lemonades",
+    "cola",
+    "colas",
+    "seltzer",
+    "cider",
+    "smoothie",
+    "smoothies",
+}
 
 
 def fold_accents(value: str) -> str:
@@ -181,11 +194,17 @@ def query_flavor_tokens(
     brand: str,
     product_name: str,
     variant: Optional[str],
+    candidate: Optional[dict[str, Any]] = None,
 ) -> list[str]:
     variant_flavors = flavor_tokens(variant, brand=brand)
     if variant_flavors:
         return variant_flavors
-    return flavor_tokens(product_name, brand=brand)
+    flavors = flavor_tokens(product_name, brand=brand)
+    # A named line stored as the catalog brand is not itself a flavor.
+    if candidate is not None and _product_line_is_stored_brand(brand, product_name, candidate):
+        line_tokens = set(norm(product_name).split())
+        flavors = [token for token in flavors if token not in line_tokens]
+    return flavors
 
 
 def candidate_flavor_tokens(candidate: dict[str, Any], brand: str = "") -> list[str]:
@@ -248,6 +267,58 @@ def _product_line_tokens(brand: str, product_name: Optional[str]) -> list[str]:
     return [token for token in flavor_tokens(product_name, brand=brand) if len(token) >= 4]
 
 
+def _product_line_is_stored_brand(
+    brand: str,
+    product_name: Optional[str],
+    candidate: dict[str, Any],
+) -> bool:
+    line_n = norm(product_name)
+    if not line_n or len(line_n.split()) != 1:
+        return False
+    if line_n in STOP_TOKENS or line_n in CATEGORY_TOKENS or len(line_n) < 4:
+        return False
+    cand_brand = norm(candidate.get("brand"))
+    if not cand_brand:
+        return False
+    if compact(line_n) and compact(line_n) == compact(cand_brand):
+        return True
+    brand_tokens = set(cand_brand.split())
+    if line_n not in brand_tokens:
+        return False
+    # Extra brand words are allowed only when they belong to the printed brand.
+    return brand_tokens - {line_n} <= set(norm(brand).split())
+
+
+def _product_line_present(product_n: str, candidate: dict[str, Any]) -> bool:
+    if not product_n:
+        return True
+    tokens = sorted(_candidate_tokens(candidate))
+    ordered = norm(
+        " ".join(
+            part
+            for part in (
+                candidate.get("brand") or "",
+                candidate.get("product_name") or "",
+                candidate.get("search_text") or "",
+            )
+            if part
+        )
+    ).split()
+    if product_n in set(ordered):
+        return True
+    product_c = compact(product_n)
+    if product_c:
+        for index in range(len(ordered)):
+            joined = ""
+            for token in ordered[index:]:
+                joined += token
+                if joined == product_c:
+                    return True
+                if not product_c.startswith(joined):
+                    break
+    return any(_flavor_token_match(product_n, token) for token in tokens)
+
+
 def _candidate_tokens(candidate: dict[str, Any]) -> set[str]:
     blob = " ".join(
         part
@@ -285,8 +356,7 @@ def brands_agree(
     if _brand_in_text(brand_n, cand_search) or _brand_in_text(brand_n, cand_brand):
         return True
     # A named product line such as Gatorlyte can be the stored brand.
-    cand_brand_tokens = set(cand_brand.split())
-    return any(token in cand_brand_tokens for token in _product_line_tokens(brand, product_name))
+    return _product_line_is_stored_brand(brand, product_name, candidate)
 
 
 def score_candidate(
@@ -309,16 +379,18 @@ def score_candidate(
         return 0.0
     product_n = norm(product_name)
     # A one-word product line such as Gatorlyte must appear on the SKU.
+    # Categories such as Kombucha may be omitted when the catalog stores the flavor.
     if (
         product_n
         and product_n != brand_n
         and len(product_n.split()) == 1
         and product_n not in STOP_TOKENS
-        and product_n not in _candidate_tokens(candidate)
+        and product_n not in CATEGORY_TOKENS
+        and not _product_line_present(product_n, candidate)
     ):
         return 0.0
     if not flavors_agree(
-        query_flavor_tokens(brand, product_name, variant),
+        query_flavor_tokens(brand, product_name, variant, candidate),
         candidate_flavor_tokens(candidate, brand=brand),
     ):
         return 0.0
@@ -485,6 +557,7 @@ def _sqlite_prefetch(
     query_text: str,
     cap: int,
     widen: bool,
+    product_name: Optional[str] = None,
 ) -> list[Any]:
     stmt = select(*_CANDIDATE_COLUMNS)
     if brand_n:
@@ -509,10 +582,12 @@ def _sqlite_prefetch(
                     f"%{brand_c}%"
                 )
             )
-        for token in _product_line_tokens(brand, query_text):
+        # Named lines can be stored as the catalog brand. Variant flavors are not
+        # searched across every brand, so a common flavor cannot hide that row.
+        for token in _product_line_tokens(brand, product_name):
             token_pattern = _like_pattern(token)
-            clauses.append(Sku.search_text.ilike(token_pattern, escape="\\"))
             clauses.append(Sku.brand.ilike(token_pattern, escape="\\"))
+            clauses.append(Sku.search_text.ilike(token_pattern, escape="\\"))
         if widen and query_text:
             for token in query_text.split():
                 if len(token) < 3:
@@ -520,7 +595,7 @@ def _sqlite_prefetch(
                 token_pattern = _like_pattern(token)
                 clauses.append(Sku.search_text.ilike(token_pattern, escape="\\"))
         stmt = stmt.where(or_(*clauses))
-    rows = list(session.execute(stmt.limit(max(cap * 10, 400))).all())
+    rows = list(session.execute(stmt).all())
     rank_text = query_text or brand_n
     rows.sort(key=lambda row: sim(norm(row.search_text), rank_text), reverse=True)
     return rows[:cap]
@@ -533,6 +608,7 @@ def _postgres_prefetch(
     query_text: str,
     cap: int,
     widen: bool,
+    product_name: Optional[str] = None,
 ) -> list[Any]:
     if not brand_n:
         rows = session.execute(
@@ -552,7 +628,7 @@ def _postgres_prefetch(
     legacy_pattern = _like_pattern(legacy_norm(brand) or brand_n)
     raw_pattern = _like_pattern((brand or "").strip().lower() or brand_n)
     brand_c = compact(brand)
-    product_tokens = _product_line_tokens(brand, query_text)
+    product_tokens = _product_line_tokens(brand, product_name)
     product_clauses = []
     params = {
         "pattern": pattern,
@@ -727,6 +803,7 @@ def load_candidates(
             query_text,
             cap,
             widen=bool(product_name or variant or size),
+            product_name=product_name,
         )
         folded_rows = _folded_brand_rows(session, brand, cap, known_rows=rows)
         prefetch_candidates = _finalize_candidates(
@@ -737,14 +814,18 @@ def load_candidates(
         )
         return _merge_finalized(prefetch_candidates, folded_candidates)
 
-    rows = _sqlite_prefetch(session, brand, brand_n, query_text, cap, widen=False)
+    rows = _sqlite_prefetch(
+        session, brand, brand_n, query_text, cap, widen=False, product_name=product_name
+    )
     folded_rows = _folded_brand_rows(session, brand, cap, known_rows=rows)
     candidates = _merge_finalized(
         _finalize_candidates(session, rows, brand_n, cap, product_name=product_name),
         _finalize_candidates(session, folded_rows, brand_n, cap, product_name=product_name),
     )
     if brand_n and len(candidates) < WIDEN_IF_FEWER_THAN and (product_name or variant or size):
-        rows = _sqlite_prefetch(session, brand, brand_n, query_text, cap, widen=True)
+        rows = _sqlite_prefetch(
+            session, brand, brand_n, query_text, cap, widen=True, product_name=product_name
+        )
         folded_rows = _folded_brand_rows(session, brand, cap, known_rows=rows)
         candidates = _merge_finalized(
             _finalize_candidates(session, rows, brand_n, cap, product_name=product_name),
