@@ -200,6 +200,41 @@ def test_fit_image_for_claude_applies_exif_orientation():
     assert abs((image.size[1] / image.size[0]) - 2) < 0.2
 
 
+def test_fit_image_for_claude_passes_through_when_dimension_probe_fails():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from api.claude_vision import fit_image_for_claude
+
+    buf = BytesIO()
+    Image.new("RGB", (80, 40), (10, 20, 30)).save(buf, format="JPEG", quality=90)
+    raw = buf.getvalue()[:-10]
+    fitted, mime, resized = fit_image_for_claude(raw, "image/jpeg")
+    assert fitted == raw
+    assert mime == "image/jpeg"
+    assert resized is False
+
+
+def test_fit_image_for_claude_passes_through_malformed_exif():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from api.claude_vision import fit_image_for_claude
+
+    buf = BytesIO()
+    Image.new("RGB", (32, 32), (12, 24, 36)).save(buf, format="JPEG", quality=85)
+    jpeg = buf.getvalue()
+    app1 = b"Exif\x00\x00" + b"II*\x00\x08\x00\x00\x00\xff"
+    segment = b"\xff\xe1" + (len(app1) + 2).to_bytes(2, "big") + app1
+    raw = b"\xff\xd8" + segment + jpeg[2:]
+    fitted, mime, resized = fit_image_for_claude(raw, "image/jpeg")
+    assert fitted == raw
+    assert mime == "image/jpeg"
+    assert resized is False
+
+
 def test_fit_image_for_claude_enforces_dimension_limit():
     from io import BytesIO
 

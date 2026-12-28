@@ -375,6 +375,15 @@ def test_plural_flavors_match_without_prefix_collisions():
         "quantity": "12 fl oz",
         "search_text": "brand grapefruit 12 fl oz",
     }
+    cookies = {
+        "off_code": "brand-cookies",
+        "brand": "Brand",
+        "product_name": "Cookies",
+        "quantity": "12 fl oz",
+        "search_text": "brand cookies 12 fl oz",
+    }
+    cookie = best_match("Brand", "Soda", "Cookie", None, [cookies])
+    assert cookie is not None and cookie["sku"]["off_code"] == "brand-cookies"
     assert best_match("Brand", "Soda", "Lemon", None, [lemonade]) is None
     assert best_match("Brand", "Soda", "Grape", None, [grapefruit]) is None
 
@@ -420,5 +429,49 @@ def test_legacy_accent_storage_still_loads_sati(tmp_path):
         )
         assert ascii_hit is not None
         assert ascii_hit["sku"]["off_code"] == "sati-legacy"
+        assert "bodega_folded_brand_index" in session.info
+    finally:
+        session.close()
+
+
+def test_prefetch_hit_survives_many_legacy_brand_rows(tmp_path):
+    rows = [
+        Sku(
+            off_code=f"sati-legacy-{index}",
+            brand="Säti",
+            product_name=f"Legacy Flavor {index}",
+            quantity="12 fl oz",
+            categories="en:beverages",
+            search_text=f"s ti legacy flavor {index} 12 fl oz",
+            source="test",
+            updated_at=datetime.now(timezone.utc),
+        )
+        for index in range(120)
+    ]
+    rows.append(
+        Sku(
+            off_code="sati-ginger-ascii",
+            brand="Sati",
+            product_name="CBD Soda Organic Ginger",
+            quantity="12 fl oz",
+            categories="en:beverages",
+            search_text="sati cbd soda organic ginger 12 fl oz",
+            source="test",
+            updated_at=datetime.now(timezone.utc),
+        )
+    )
+    session = _session_with_rows(tmp_path, rows)
+    try:
+        candidates = load_candidates(
+            session,
+            "Sati",
+            product_name="CBD Soda",
+            variant="Organic Ginger",
+        )
+        codes = {row["off_code"] for row in candidates}
+        assert "sati-ginger-ascii" in codes
+        hit = best_match("Sati", "CBD Soda", "Organic Ginger", "12 fl oz", candidates)
+        assert hit is not None
+        assert hit["sku"]["off_code"] == "sati-ginger-ascii"
     finally:
         session.close()

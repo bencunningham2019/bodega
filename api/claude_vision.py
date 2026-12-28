@@ -68,8 +68,15 @@ def _image_dimensions(data: bytes) -> tuple[int, int]:
 
 
 def fit_image_for_claude(data: bytes, mime: str) -> tuple[bytes, str, bool]:
-    width, height = _image_dimensions(data)
     within_bytes = len(base64.b64encode(data)) <= CLAUDE_MAX_BASE64_BYTES
+    try:
+        width, height = _image_dimensions(data)
+    except Exception:
+        # A payload that already fits can still be sent if pixels or EXIF
+        # cannot be inspected. Oversized payloads still need a successful decode.
+        if within_bytes:
+            return data, mime, False
+        raise
     within_dimensions = max(width, height) <= CLAUDE_MAX_DIMENSION
     if within_bytes and within_dimensions:
         return data, mime, False

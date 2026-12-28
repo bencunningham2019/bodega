@@ -212,6 +212,8 @@ def _singular_flavor(token: str) -> str:
 def _flavor_token_match(left: str, right: str) -> bool:
     if left == right:
         return True
+    if sim(left, right) >= 0.86:
+        return True
     left_stem = _singular_flavor(left)
     right_stem = _singular_flavor(right)
     if left_stem == right_stem:
@@ -574,44 +576,65 @@ def _brand_folds_match(query_brand: str, stored_brand: Optional[str]) -> bool:
     )
 
 
+_FOLDED_BRAND_INDEX = "bodega_folded_brand_index"
+
+
+def _folded_brand_index(session: Session) -> tuple[dict[str, list[int]], dict[str, list[int]]]:
+    cached = session.info.get(_FOLDED_BRAND_INDEX)
+    if cached is not None:
+        return cached
+    by_norm: dict[str, list[int]] = {}
+    by_compact: dict[str, list[int]] = {}
+    for row in session.execute(select(Sku.id, Sku.brand)):
+        brand_n = norm(row.brand)
+        if brand_n:
+            by_norm.setdefault(brand_n, []).append(row.id)
+        brand_c = compact(row.brand)
+        if brand_c:
+            by_compact.setdefault(brand_c, []).append(row.id)
+    cached = (by_norm, by_compact)
+    session.info[_FOLDED_BRAND_INDEX] = cached
+    return cached
+
+
 def _folded_brand_rows(
     session: Session,
     brand: str,
     cap: int,
     known_rows: Optional[list[Any]] = None,
 ) -> list[Any]:
-    if not norm(brand):
+    brand_n = norm(brand)
+    if not brand_n:
         return []
-    known_ids = {
-        row.id
-        for row in known_rows or []
-        if _brand_folds_match(brand, getattr(row, "brand", None))
-    }
-    matched_ids = [
-        row.id
-        for row in session.execute(select(Sku.id, Sku.brand)).all()
-        if _brand_folds_match(brand, row.brand) and row.id not in known_ids
-    ]
+    known_ids = {row.id for row in known_rows or []}
+    by_norm, by_compact = _folded_brand_index(session)
+    matched_ids: list[int] = []
+    seen: set[int] = set()
+    for sku_id in [*by_norm.get(brand_n, []), *by_compact.get(compact(brand), [])]:
+        if sku_id in known_ids or sku_id in seen:
+            continue
+        seen.add(sku_id)
+        matched_ids.append(sku_id)
+        if len(matched_ids) >= cap:
+            break
     if not matched_ids:
         return []
     return list(
         session.execute(
-            select(*_CANDIDATE_COLUMNS).where(Sku.id.in_(matched_ids[:cap]))
+            select(*_CANDIDATE_COLUMNS).where(Sku.id.in_(matched_ids))
         ).all()
     )
 
 
-def _merge_candidate_rows(primary: list[Any], extra: list[Any], cap: int) -> list[Any]:
+def _merge_candidate_rows(primary: list[Any], extra: list[Any]) -> list[Any]:
     merged: list[Any] = []
     seen: set[int] = set()
-    # Folded brand hits first so a legacy accent row is not dropped by the cap.
-    for row in [*extra, *primary]:
+    # Keep prefetch order. Folded rows only fill brands the earlier query missed.
+    for row in [*primary, *extra]:
         if row.id in seen:
             continue
         seen.add(row.id)
         merged.append(row)
-        if len(merged) >= cap:
-            break
     return merged
 
 
@@ -637,16 +660,16 @@ def load_candidates(
             widen=bool(product_name or variant or size),
         )
         folded_rows = _folded_brand_rows(session, brand, cap, known_rows=rows)
-        rows = _merge_candidate_rows(rows, folded_rows, cap)
+        rows = _merge_candidate_rows(rows, folded_rows)
         return _finalize_candidates(session, rows, brand_n, cap, merge_aliases=False)
 
     rows = _sqlite_prefetch(session, brand, brand_n, query_text, cap, widen=False)
     folded_rows = _folded_brand_rows(session, brand, cap, known_rows=rows)
-    rows = _merge_candidate_rows(rows, folded_rows, cap)
+    rows = _merge_candidate_rows(rows, folded_rows)
     candidates = _finalize_candidates(session, rows, brand_n, cap)
     if brand_n and len(candidates) < WIDEN_IF_FEWER_THAN and (product_name or variant or size):
         rows = _sqlite_prefetch(session, brand, brand_n, query_text, cap, widen=True)
         folded_rows = _folded_brand_rows(session, brand, cap, known_rows=rows)
-        rows = _merge_candidate_rows(rows, folded_rows, cap)
+        rows = _merge_candidate_rows(rows, folded_rows)
         candidates = _finalize_candidates(session, rows, brand_n, cap)
     return candidates
