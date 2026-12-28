@@ -717,3 +717,90 @@ def test_flavor_window_keeps_product_line_brand(tmp_path):
         assert hit["sku"]["off_code"] == "gatorlyte-kiwi"
     finally:
         session.close()
+
+
+def test_multiword_product_line_matches_same_catalog_brand(tmp_path):
+    session = _session_with_rows(
+        tmp_path,
+        [_sku("glow-up-apple", "Glow Up", "Glow Up Apple Ginger")],
+    )
+    try:
+        candidates = load_candidates(
+            session,
+            "Melting Forest",
+            product_name="Glow Up",
+            variant="Apple Ginger",
+        )
+        codes = {row["off_code"] for row in candidates}
+        assert "glow-up-apple" in codes
+        hit = best_match("Melting Forest", "Glow Up", "Apple Ginger", "12 fl oz", candidates)
+        assert hit is not None
+        assert hit["sku"]["off_code"] == "glow-up-apple"
+        wrong = {
+            "off_code": "wrong-green",
+            "brand": "Green Valley",
+            "product_name": "Sparkling Green Tea Lemon",
+            "quantity": "12 fl oz",
+            "search_text": "green valley sparkling green tea lemon 12 fl oz",
+        }
+        assert best_match("Arizona", "Sparkling Green Tea", "Lemon", "12 fl oz", [wrong]) is None
+    finally:
+        session.close()
+
+
+def test_spaced_parent_brand_can_carry_product_line():
+    spaced = {
+        "off_code": "gator-ade-lyte",
+        "brand": "Gator Ade Gatorlyte",
+        "product_name": "Strawberry Kiwi",
+        "quantity": "20 oz",
+        "search_text": "gator ade gatorlyte strawberry kiwi 20 oz",
+    }
+    regular = {
+        "off_code": "gatorade-kiwi",
+        "brand": "Gatorade",
+        "product_name": "Strawberry Kiwi",
+        "quantity": "20 oz",
+        "search_text": "gatorade strawberry kiwi 20 oz",
+    }
+    hit = best_match("Gatorade", "Gatorlyte", "Strawberry Kiwi", "20 oz", [spaced, regular])
+    assert hit is not None
+    assert hit["sku"]["off_code"] == "gator-ade-lyte"
+    assert best_match("Gatorade", "Gatorlyte", "Strawberry Kiwi", "20 oz", [regular]) is None
+
+
+def test_similar_word_does_not_satisfy_product_line():
+    creamy = {
+        "off_code": "brand-creamy",
+        "brand": "Brand",
+        "product_name": "Creamy Vanilla",
+        "quantity": "12 fl oz",
+        "search_text": "brand creamy vanilla 12 fl oz",
+    }
+    cream = {
+        "off_code": "brand-cream",
+        "brand": "Brand",
+        "product_name": "Cream Vanilla",
+        "quantity": "12 fl oz",
+        "search_text": "brand cream vanilla 12 fl oz",
+    }
+    assert best_match("Brand", "Cream", "Vanilla", None, [creamy]) is None
+    hit = best_match("Brand", "Cream", "Vanilla", None, [creamy, cream])
+    assert hit is not None
+    assert hit["sku"]["off_code"] == "brand-cream"
+    lemonade = {
+        "off_code": "brand-lemonade",
+        "brand": "Brand",
+        "product_name": "Lemonade",
+        "quantity": "12 fl oz",
+        "search_text": "brand lemonade 12 fl oz",
+    }
+    grapefruit = {
+        "off_code": "brand-grapefruit",
+        "brand": "Brand",
+        "product_name": "Grapefruit",
+        "quantity": "12 fl oz",
+        "search_text": "brand grapefruit 12 fl oz",
+    }
+    assert best_match("Brand", "Soda", "Lemon", None, [lemonade]) is None
+    assert best_match("Brand", "Soda", "Grape", None, [grapefruit]) is None

@@ -273,20 +273,43 @@ def _product_line_is_stored_brand(
     candidate: dict[str, Any],
 ) -> bool:
     line_n = norm(product_name)
-    if not line_n or len(line_n.split()) != 1:
+    if not line_n:
         return False
-    if line_n in STOP_TOKENS or line_n in CATEGORY_TOKENS or len(line_n) < 4:
+    if line_n in STOP_TOKENS or line_n in CATEGORY_TOKENS:
+        return False
+    if len(line_n.split()) == 1 and len(line_n) < 4:
         return False
     cand_brand = norm(candidate.get("brand"))
     if not cand_brand:
         return False
-    if compact(line_n) and compact(line_n) == compact(cand_brand):
+    line_c = compact(line_n)
+    if line_c and line_c == compact(cand_brand):
         return True
-    brand_tokens = set(cand_brand.split())
+    # A multi-word line stands in only when it is the stored brand itself.
+    if len(line_n.split()) != 1 or not line_c:
+        return False
+    brand_tokens = cand_brand.split()
     if line_n not in brand_tokens:
         return False
-    # Extra brand words are allowed only when they belong to the printed brand.
-    return brand_tokens - {line_n} <= set(norm(brand).split())
+    remainder = [token for token in brand_tokens if token != line_n]
+    if not remainder:
+        return True
+    # Spaced spellings such as Gator Ade are the same parent brand as Gatorade.
+    parent_c = compact(brand)
+    return bool(parent_c) and compact(" ".join(remainder)) == parent_c
+
+
+def _same_line_spelling(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    if _singular_flavor(left) == _singular_flavor(right):
+        return True
+    # cookies/cookie: the flavor stemmer rewrites cookies to cooky.
+    if left.endswith("s") and not left.endswith("ss") and left[:-1] == right:
+        return True
+    if right.endswith("s") and not right.endswith("ss") and right[:-1] == left:
+        return True
+    return False
 
 
 def _product_line_present(product_n: str, candidate: dict[str, Any]) -> bool:
@@ -316,7 +339,8 @@ def _product_line_present(product_n: str, candidate: dict[str, Any]) -> bool:
                     return True
                 if not product_c.startswith(joined):
                     break
-    return any(_flavor_token_match(product_n, token) for token in tokens)
+    # Plurals count. Nearby spellings such as cream and creamy do not.
+    return any(_same_line_spelling(product_n, token) for token in ordered)
 
 
 def _candidate_tokens(candidate: dict[str, Any]) -> set[str]:
