@@ -12,14 +12,14 @@ from api.scan import analyze_cascade, resolve_analyzer, run_scan
 from api.vision import Beverage, Category, ShelfScan, analyze_with_usage as grok_analyze
 
 
-def test_default_analyzer_is_grok():
-    assert resolve_analyzer() is grok_analyze
-    assert resolve_analyzer("grok") is grok_analyze
-    assert resolve_analyzer(None) is grok_analyze
-
-
-def test_claude_analyzer_is_opt_in():
+def test_default_analyzer_is_claude():
+    assert resolve_analyzer() is analyze_for_scan
     assert resolve_analyzer("claude") is analyze_for_scan
+    assert resolve_analyzer(None) is analyze_for_scan
+
+
+def test_grok_analyzer_requires_explicit_flag():
+    assert resolve_analyzer("grok") is grok_analyze
 
 
 def test_cascade_effort_mapping_is_exact():
@@ -133,10 +133,7 @@ def test_run_scan_records_stage_timings_without_persist():
         }
 
     photo = Path("photos/shelfTest2.jpg").read_bytes()
-    with patch("api.scan.database_url", return_value=None), patch(
-        "api.scan.search_products",
-        return_value={"ok": False, "skipped": True, "reason": "test", "products": []},
-    ):
+    with patch("api.scan.database_url", return_value=None):
         result = run_scan(photo, photo_path="photos/shelfTest2.jpg", analyzer=analyzer)
 
     timings = result["timings"]
@@ -147,12 +144,13 @@ def test_run_scan_records_stage_timings_without_persist():
     assert len(timings["vision_passes"]) == 1
     assert timings["vision_passes"][0]["cascade_effort"] == "low"
     assert timings["catalog_match_s"] >= 0
-    assert timings["off_fallback_s"] >= 0
+    assert timings["off_fallback_s"] == 0
     assert timings["persist_s"] == 0
     assert timings["wall_s"] >= timings["quality_s"]
+    assert result["beverages"][0]["brand"] == "Fanta"
     assert result["matches"][0]["brand"] == "Fanta"
-    assert result["matches"][0]["match_status"] == "off_skipped"
-    assert timings["off_fallback_s"] >= 0
+    assert result["matches"][0]["match_status"] == "unmatched"
+    assert result["matches"][0]["sku"] is None
 
 
 def _png_bytes() -> bytes:
@@ -204,9 +202,8 @@ def test_run_scan_encodes_png_with_png_mime():
 
     png = _png_bytes()
     with patch("api.scan.database_url", return_value=None), patch(
-        "api.scan.search_products",
-        return_value={"ok": False, "skipped": True, "reason": "test", "products": []},
-    ), patch("api.scan.assess_image", return_value={"status": "ok", "hints": [], "metrics": {}}):
+        "api.scan.assess_image", return_value={"status": "ok", "hints": [], "metrics": {}}
+    ):
         run_scan(png, mime="image/jpeg", analyzer=analyzer)
 
     assert captured["image_url"].startswith("data:image/png;base64,")

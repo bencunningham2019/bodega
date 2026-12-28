@@ -6,23 +6,27 @@ from typing import Any, Callable, Optional
 
 from sqlalchemy.orm import Session
 
-from api.db import Scan, Sighting, Sku, database_url, make_session_factory
-from api.match import best_match, load_candidates, norm, sku_query_text
-from api.off_client import build_query, search_products
+from api.db import Scan, Sighting, database_url, make_session_factory
+from api.match import best_match, load_candidates, norm
 from api.quality import assess_image
 from api.image import bytes_to_data_url, sniff_image_mime
-from api.vision import Beverage, ShelfScan, analyze_with_usage, format_beverage, format_usage
+from api.vision import Beverage, ShelfScan, format_usage
 
 
 CONFIDENCE_FLOOR = 0.75
 Analyzer = Callable[..., tuple[ShelfScan, dict[str, Any]]]
 
 
+DEFAULT_ANALYZER = "claude"
+
+
 def resolve_analyzer(name: Optional[str] = None) -> Analyzer:
-    selected = (name or "grok").strip().lower()
-    if selected in {"", "grok", "xai"}:
+    selected = (name or DEFAULT_ANALYZER).strip().lower()
+    if selected in {"grok", "xai"}:
+        from api.vision import analyze_with_usage
+
         return analyze_with_usage
-    if selected in {"claude", "anthropic"}:
+    if selected in {"", "claude", "anthropic"}:
         from api.claude_vision import analyze_for_scan
 
         return analyze_for_scan
@@ -43,8 +47,9 @@ def needs_escalation(scan: ShelfScan, quality_status: str) -> bool:
 def analyze_cascade(
     image_url: str,
     quality_status: str,
-    analyzer=analyze_with_usage,
+    analyzer: Optional[Analyzer] = None,
 ) -> tuple[ShelfScan, dict[str, Any], str]:
+    analyzer = analyzer or resolve_analyzer()
     scan, usage = analyzer(image_url, reasoning_effort="low")
     effort = "low"
     passes = [
@@ -152,73 +157,8 @@ def match_beverage(
         result["sku"] = hit["sku"]
         return result
 
-    off_t0 = time.perf_counter()
-    query = build_query(beverage.brand, beverage.product_name, beverage.variant)
-    off = search_products(query)
-    if off.get("skipped"):
-        result["match_status"] = "off_skipped"
-        result["off_reason"] = off.get("reason")
-        if timings is not None:
-            timings["off_fallback_s"] = timings.get("off_fallback_s", 0.0) + (
-                time.perf_counter() - off_t0
-            )
-        return result
-
-    products = off.get("products") or []
-    if session is not None:
-        for product in products:
-            if not product.get("off_code"):
-                continue
-            existing = session.query(Sku).filter_by(off_code=product["off_code"]).one_or_none()
-            if existing is None:
-                session.add(
-                    Sku(
-                        off_code=product["off_code"],
-                        brand=product.get("brand"),
-                        product_name=product.get("product_name"),
-                        quantity=product.get("quantity"),
-                        categories=product.get("categories"),
-                        image_front_url=product.get("image_front_url"),
-                        nutriments=product.get("nutriments"),
-                        search_text=product.get("search_text")
-                        or sku_query_text(
-                            product.get("brand") or "",
-                            product.get("product_name") or "",
-                            None,
-                            product.get("quantity"),
-                        ),
-                        source="api",
-                    )
-                )
-        session.commit()
-        if candidate_cache is not None:
-            candidate_cache.pop(norm(beverage.brand), None)
-        catalog = _load_cached_candidates(session, beverage, candidate_cache)
-        seen = {item.get("off_code") for item in catalog}
-        candidates = list(catalog)
-        for product in products:
-            code = product.get("off_code")
-            if code and code not in seen:
-                candidates.append(product)
-                seen.add(code)
-    else:
-        candidates = products
-
-    hit = best_match(
-        beverage.brand,
-        beverage.product_name,
-        beverage.variant,
-        beverage.size,
-        candidates,
-    )
-    if hit:
-        result["match_status"] = "api"
-        result["match_score"] = hit["score"]
-        result["sku"] = hit["sku"]
-    if timings is not None:
-        timings["off_fallback_s"] = timings.get("off_fallback_s", 0.0) + (
-            time.perf_counter() - off_t0
-        )
+    result["match_status"] = "unmatched"
+    result["sku"] = None
     return result
 
 
@@ -264,8 +204,9 @@ def run_scan(
     data: bytes,
     mime: str = "image/jpeg",
     photo_path: Optional[str] = None,
-    analyzer=analyze_with_usage,
+    analyzer: Optional[Analyzer] = None,
 ) -> dict[str, Any]:
+    analyzer = analyzer or resolve_analyzer()
     wall_t0 = time.perf_counter()
     timings: dict[str, Any] = {
         "quality_s": 0.0,
@@ -386,9 +327,9 @@ def main() -> None:
     parser.add_argument("photo", nargs="?", default="photos/shelfTest2.jpg")
     parser.add_argument(
         "--analyzer",
-        default="grok",
+        default=DEFAULT_ANALYZER,
         choices=["grok", "claude"],
-        help="Vision analyzer. Production default remains grok.",
+        help="Vision analyzer. Production default is claude; pass grok to use Grok.",
     )
     parser.add_argument(
         "--out",

@@ -1,0 +1,257 @@
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+from api.claude_vision import PROMPT as CLAUDE_PROMPT
+from api.db import Sku, init_db, make_session_factory
+from api.match import best_match, load_candidates, norm, score_candidate
+from api.scan import match_beverage, run_scan
+from api.vision import PROMPT, Beverage, Category, ShelfScan
+from scripts.import_off_beverages import import_dump
+
+
+FIXTURE = Path("tests/fixtures/off_beverages_sample.jsonl")
+
+
+def test_drink_field_rules_are_in_shared_schema_and_prompt():
+    schema = Beverage.model_json_schema()
+    brand = schema["properties"]["brand"]["description"].lower()
+    product = schema["properties"]["product_name"]["description"].lower()
+    variant = schema["properties"]["variant"]["description"].lower()
+    prompt = PROMPT.lower()
+
+    assert "printed brand" in brand
+    assert "product line" in product or "category" in product
+    assert "prebiotic soda" in product
+    assert "flavor" in variant
+    assert "ginger lime" in variant
+    assert "printed brand" in prompt
+    assert "prebiotic soda" in prompt
+    assert "ginger lime" in prompt
+    assert "always the flavor" in prompt
+    assert "do not repeat the same words" in prompt
+    assert CLAUDE_PROMPT == PROMPT
+
+
+def test_norm_folds_accents():
+    assert norm("Säti") == "sati"
+    assert norm("Sati") == "sati"
+    assert norm("Piña") == "pina"
+
+
+def _session_with_rows(tmp_path, rows):
+    url = f"sqlite:///{tmp_path / 'match.db'}"
+    init_db(url)
+    import_dump(FIXTURE, database_url=url)
+    Session = make_session_factory(url)
+    session = Session()
+    session.add_all(rows)
+    session.commit()
+    return session
+
+
+def _sku(off_code, brand, product_name, quantity="12 fl oz"):
+    search = norm(" ".join(part for part in [brand, product_name, quantity] if part))
+    return Sku(
+        off_code=off_code,
+        brand=brand,
+        product_name=product_name,
+        quantity=quantity,
+        categories="en:beverages",
+        search_text=search,
+        source="test",
+        updated_at=datetime.now(timezone.utc),
+    )
+
+
+def test_accented_sati_matches_ascii_sati_same_flavor(tmp_path):
+    session = _session_with_rows(
+        tmp_path,
+        [
+            _sku("sati-ginger", "Sati", "CBD Soda Organic Ginger"),
+            _sku("sati-cafe", "Sati", "Café Bio", "250 g"),
+        ],
+    )
+    try:
+        candidates = load_candidates(
+            session,
+            "Säti",
+            product_name="CBD Soda",
+            variant="Organic Ginger",
+        )
+        codes = {row["off_code"] for row in candidates}
+        assert "sati-ginger" in codes
+        hit = best_match("Säti", "CBD Soda", "Organic Ginger", "12 fl oz", candidates)
+        assert hit is not None
+        assert hit["sku"]["off_code"] == "sati-ginger"
+        cafe_only = [row for row in candidates if row["off_code"] == "sati-cafe"]
+        assert best_match("Säti", "CBD Soda", "Organic Ginger", "12 fl oz", cafe_only) is None
+    finally:
+        session.close()
+
+
+def test_flavor_disagreement_rejects_same_brand_sku():
+    strawberry = {
+        "off_code": "mf-strawberry",
+        "brand": "Melting Forest",
+        "product_name": "Strawberry Lemonade",
+        "quantity": "12 fl oz",
+        "search_text": "melting forest strawberry lemonade 12 fl oz",
+    }
+    apple = {
+        "off_code": "mf-apple",
+        "brand": "Melting Forest",
+        "product_name": "Apple Ginger",
+        "quantity": "12 fl oz",
+        "search_text": "melting forest apple ginger 12 fl oz",
+    }
+    assert score_candidate(
+        "Melting Forest", "Glow Up", "Apple Ginger", None, strawberry
+    ) == 0.0
+    assert best_match(
+        "Melting Forest",
+        "Glow Up",
+        "Apple Ginger",
+        None,
+        [strawberry],
+    ) is None
+    hit = best_match(
+        "Melting Forest",
+        "Glow Up",
+        "Apple Ginger",
+        None,
+        [strawberry, apple],
+    )
+    assert hit is not None
+    assert hit["sku"]["off_code"] == "mf-apple"
+
+
+def test_lilt_does_not_match_lillet():
+    lillet = {
+        "off_code": "lillet-rose",
+        "brand": "Lillet",
+        "product_name": "Rosé Grapefruit",
+        "quantity": None,
+        "search_text": "lillet rose grapefruit",
+    }
+    lilt = {
+        "off_code": "lilt-zero",
+        "brand": "Lilt",
+        "product_name": "Zero Pineapple and Grapefruit",
+        "quantity": "2 L",
+        "search_text": "lilt zero pineapple and grapefruit 2 l",
+    }
+    assert score_candidate(
+        "Lilt", "Lilt", "Zero Pineapple & Grapefruit", None, lillet
+    ) == 0.0
+    assert best_match(
+        "Lilt",
+        "Lilt",
+        "Zero Pineapple & Grapefruit",
+        None,
+        [lillet],
+    ) is None
+    hit = best_match(
+        "Lilt",
+        "Lilt",
+        "Zero Pineapple & Grapefruit",
+        None,
+        [lillet, lilt],
+    )
+    assert hit is not None
+    assert hit["sku"]["off_code"] == "lilt-zero"
+
+
+def test_weak_generic_sku_is_not_attached():
+    generic = {
+        "off_code": "poppi-generic",
+        "brand": "poppi",
+        "product_name": "Prebiotic Soda",
+        "quantity": "12 fl oz",
+        "search_text": "poppi prebiotic soda 12 fl oz",
+    }
+    ginger = {
+        "off_code": "poppi-ginger",
+        "brand": "poppi",
+        "product_name": "Ginger Lime",
+        "quantity": "12 fl oz",
+        "search_text": "poppi ginger lime 12 fl oz",
+    }
+    assert best_match(
+        "poppi",
+        "Prebiotic Soda",
+        "Ginger Lime",
+        None,
+        [generic],
+    ) is None
+    hit = best_match(
+        "poppi",
+        "Prebiotic Soda",
+        "Ginger Lime",
+        None,
+        [generic, ginger],
+    )
+    assert hit is not None
+    assert hit["sku"]["off_code"] == "poppi-ginger"
+
+
+def test_scan_does_not_call_open_food_facts():
+    confident = ShelfScan(
+        beverages=[
+            Beverage(
+                brand="UnknownBrand",
+                product_name="Mystery Drink",
+                variant="Blue Raspberry",
+                category=Category.soda,
+                container="can",
+                confidence=0.96,
+            )
+        ]
+    )
+
+    def analyzer(image_url, model=None, reasoning_effort=None):
+        return confident, {
+            "model": "claude-opus-5-6",
+            "reasoning_effort": reasoning_effort,
+            "elapsed_s": 0.01,
+        }
+
+    photo = Path("photos/shelfTest2.jpg").read_bytes()
+    with patch("api.scan.database_url", return_value=None), patch(
+        "api.off_client.search_products"
+    ) as search_products, patch("httpx.Client.get") as http_get:
+        result = run_scan(photo, analyzer=analyzer)
+
+    search_products.assert_not_called()
+    http_get.assert_not_called()
+    assert result["beverages"][0]["brand"] == "UnknownBrand"
+    assert result["beverages"][0]["variant"] == "Blue Raspberry"
+    assert result["matches"][0]["match_status"] == "unmatched"
+    assert result["matches"][0]["sku"] is None
+    assert result["matches"][0]["brand"] == "UnknownBrand"
+
+
+def test_match_beverage_keeps_vision_fields_when_unmatched(tmp_path):
+    session = _session_with_rows(
+        tmp_path,
+        [_sku("mf-strawberry", "Melting Forest", "Strawberry Lemonade")],
+    )
+    try:
+        beverage = Beverage(
+            brand="Melting Forest",
+            product_name="Glow Up",
+            variant="Apple Ginger",
+            category=Category.other,
+            container="can",
+            confidence=0.88,
+        )
+        with patch("api.off_client.search_products") as search_products:
+            result = match_beverage(session, beverage)
+        search_products.assert_not_called()
+        assert result["match_status"] == "unmatched"
+        assert result["sku"] is None
+        assert result["brand"] == "Melting Forest"
+        assert result["product_name"] == "Glow Up"
+        assert result["variant"] == "Apple Ginger"
+    finally:
+        session.close()

@@ -352,7 +352,7 @@ def test_analyze_status_codes_and_db_down():
             "route_tier": "low",
             "rejected": False,
         }
-        with patch.dict(os.environ, {"XAI_API_KEY": "test-key"}), patch.object(api_app, "run_scan", return_value=fake), patch(
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}), patch.object(api_app, "run_scan", return_value=fake), patch(
             "api.scan.database_url", return_value=None
         ):
             result = await api_app.analyze_photo(make_upload("ok.jpg", photo, "image/jpeg"))
@@ -362,7 +362,7 @@ def test_analyze_status_codes_and_db_down():
     asyncio.run(run())
 
 
-def test_scan_survives_off_rate_limit(catalog_session):
+def test_catalog_miss_stays_unmatched_without_off(catalog_session):
     from api.scan import match_beverage
 
     beverage = Beverage(
@@ -372,7 +372,10 @@ def test_scan_survives_off_rate_limit(catalog_session):
         container="bottle",
         confidence=0.9,
     )
-    with patch("api.scan.search_products", return_value={"ok": False, "skipped": True, "reason": "http_429", "products": []}):
+    with patch("api.off_client.search_products") as search_products:
         result = match_beverage(catalog_session, beverage)
-    assert result["match_status"] == "off_skipped"
-    assert result["off_reason"] == "http_429"
+    search_products.assert_not_called()
+    assert result["match_status"] == "unmatched"
+    assert result["sku"] is None
+    assert result["brand"] == "UnknownBrand"
+    assert result["product_name"] == "Mystery"
