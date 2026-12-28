@@ -76,6 +76,11 @@ CATEGORY_TOKENS = {
     "smoothie",
     "smoothies",
 }
+# Generic product lines must not stand in for the printed brand.
+GENERIC_LINES = {
+    "green tea",
+    "prebiotic soda",
+}
 
 
 def fold_accents(value: str) -> str:
@@ -277,7 +282,10 @@ def _product_line_is_stored_brand(
         return False
     line_tokens = line_n.split()
     # Generic wording such as Green Tea or Prebiotic Soda is not a named line.
-    if any(token in STOP_TOKENS or token in CATEGORY_TOKENS for token in line_tokens):
+    # A named line may still contain a category word, such as Vitamin Water.
+    if line_n in GENERIC_LINES or line_n in STOP_TOKENS or line_n in CATEGORY_TOKENS:
+        return False
+    if all(token in STOP_TOKENS or token in CATEGORY_TOKENS for token in line_tokens):
         return False
     if len(line_tokens) == 1 and len(line_n) < 4:
         return False
@@ -425,6 +433,7 @@ def score_candidate(
         sim(brand_n, cand_brand),
         sim(brand_n, cand_search),
         1.0 if compact(brand_n) and compact(brand_n) == compact(cand_brand) else 0.0,
+        1.0 if _product_line_is_stored_brand(brand, product_name, candidate) else 0.0,
     )
 
     query = sku_query_text(brand, product_name, variant, size)

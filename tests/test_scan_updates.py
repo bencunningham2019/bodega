@@ -775,6 +775,36 @@ def test_generic_product_lines_do_not_stand_in_for_brand():
     hit = best_match("Melting Forest", "Glow Up", "Apple Ginger", "12 fl oz", [glow])
     assert hit is not None
     assert hit["sku"]["off_code"] == "glow-up-apple"
+    unrelated = {
+        "off_code": "green-valley-lemon",
+        "brand": "Green Valley",
+        "product_name": "Lemon",
+        "quantity": "12 fl oz",
+        "search_text": "green valley lemon 12 fl oz",
+    }
+    assert best_match("Arizona", "Green Tea", "Lemon", "12 fl oz", [unrelated]) is None
+
+
+def test_named_lines_match_when_catalog_brand_is_exactly_the_line():
+    cases = [
+        ("Glaceau", "Vitamin Water", "XXX", "Vitamin Water", "XXX", "20 oz", "vitamin-water"),
+        ("Pure Leaf", "Peace Tea", "Razzleberry", "Peace Tea", "Razzleberry", "16 fl oz", "peace-tea"),
+        ("Anheuser", "Bud Light", None, "Bud Light", "Bud Light", "12 fl oz", "bud-light"),
+        ("Costa", "Coca-Cola", None, "Coca-Cola", "Coca-Cola", "12 fl oz", "coca-cola"),
+        ("Keurig", "A&W", "Root Beer", "A&W", "Root Beer", "12 fl oz", "aw"),
+        ("Melting Forest", "Glow Up", "Apple Ginger", "Glow Up", "Apple Ginger", "12 fl oz", "glow-up"),
+    ]
+    for brand, product, variant, cand_brand, cand_name, quantity, code in cases:
+        candidate = {
+            "off_code": code,
+            "brand": cand_brand,
+            "product_name": cand_name,
+            "quantity": quantity,
+            "search_text": f"{cand_brand} {cand_name} {quantity}".lower(),
+        }
+        hit = best_match(brand, product, variant, quantity, [candidate])
+        assert hit is not None, product
+        assert hit["sku"]["off_code"] == code
 
 
 def test_spaced_parent_brand_can_carry_product_line():
