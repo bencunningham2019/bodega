@@ -18,6 +18,7 @@ Find the best drinks at bodegas and grocery stores in NYC.
 
 ```bash
 python scripts/scan.py photos/shelfTest2.jpg
+python scripts/scan.py photos/shelfTest2.jpg --analyzer grok
 python scripts/vision.py photos/shelfTest2.jpg
 python scripts/score.py
 python scripts/import_off_beverages.py

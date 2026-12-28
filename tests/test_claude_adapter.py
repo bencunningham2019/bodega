@@ -12,14 +12,14 @@ from api.scan import analyze_cascade, resolve_analyzer, run_scan
 from api.vision import Beverage, Category, ShelfScan, analyze_with_usage as grok_analyze
 
 
-def test_default_analyzer_is_grok():
-    assert resolve_analyzer() is grok_analyze
-    assert resolve_analyzer("grok") is grok_analyze
-    assert resolve_analyzer(None) is grok_analyze
-
-
-def test_claude_analyzer_is_opt_in():
+def test_default_analyzer_is_claude():
+    assert resolve_analyzer() is analyze_for_scan
     assert resolve_analyzer("claude") is analyze_for_scan
+    assert resolve_analyzer(None) is analyze_for_scan
+
+
+def test_grok_analyzer_requires_explicit_flag():
+    assert resolve_analyzer("grok") is grok_analyze
 
 
 def test_cascade_effort_mapping_is_exact():
@@ -133,10 +133,7 @@ def test_run_scan_records_stage_timings_without_persist():
         }
 
     photo = Path("photos/shelfTest2.jpg").read_bytes()
-    with patch("api.scan.database_url", return_value=None), patch(
-        "api.scan.search_products",
-        return_value={"ok": False, "skipped": True, "reason": "test", "products": []},
-    ):
+    with patch("api.scan.database_url", return_value=None):
         result = run_scan(photo, photo_path="photos/shelfTest2.jpg", analyzer=analyzer)
 
     timings = result["timings"]
@@ -147,12 +144,13 @@ def test_run_scan_records_stage_timings_without_persist():
     assert len(timings["vision_passes"]) == 1
     assert timings["vision_passes"][0]["cascade_effort"] == "low"
     assert timings["catalog_match_s"] >= 0
-    assert timings["off_fallback_s"] >= 0
+    assert timings["off_fallback_s"] == 0
     assert timings["persist_s"] == 0
     assert timings["wall_s"] >= timings["quality_s"]
+    assert result["beverages"][0]["brand"] == "Fanta"
     assert result["matches"][0]["brand"] == "Fanta"
-    assert result["matches"][0]["match_status"] == "off_skipped"
-    assert timings["off_fallback_s"] >= 0
+    assert result["matches"][0]["match_status"] == "unmatched"
+    assert result["matches"][0]["sku"] is None
 
 
 def _png_bytes() -> bytes:
@@ -170,6 +168,109 @@ def test_sniff_image_mime_detects_png_and_jpeg():
     png = _png_bytes()
     assert sniff_image_mime(jpeg) == "image/jpeg"
     assert sniff_image_mime(png) == "image/png"
+
+
+def _jpeg_with_orientation(width: int, height: int, orientation: int) -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+
+    image = Image.new("RGB", (width, height), (200, 30, 30))
+    exif = image.getexif()
+    exif[0x0112] = orientation
+    buf = BytesIO()
+    image.save(buf, format="JPEG", quality=90, exif=exif)
+    return buf.getvalue()
+
+
+def test_fit_image_for_claude_applies_exif_orientation():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from api.claude_vision import fit_image_for_claude
+
+    raw = _jpeg_with_orientation(80, 40, 6)
+    with patch("api.claude_vision.CLAUDE_MAX_DIMENSION", 60):
+        fitted, mime, resized = fit_image_for_claude(raw, "image/jpeg")
+    assert resized is True
+    assert mime == "image/jpeg"
+    image = Image.open(BytesIO(fitted))
+    assert image.size[1] > image.size[0]
+    assert abs((image.size[1] / image.size[0]) - 2) < 0.2
+
+
+def test_fit_image_for_claude_passes_through_when_dimension_probe_fails():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from api.claude_vision import fit_image_for_claude
+
+    buf = BytesIO()
+    Image.new("RGB", (80, 40), (10, 20, 30)).save(buf, format="JPEG", quality=90)
+    raw = buf.getvalue()[:-10]
+    fitted, mime, resized = fit_image_for_claude(raw, "image/jpeg")
+    assert fitted == raw
+    assert mime == "image/jpeg"
+    assert resized is False
+
+
+def test_fit_image_for_claude_passes_through_malformed_exif():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from api.claude_vision import fit_image_for_claude
+
+    buf = BytesIO()
+    Image.new("RGB", (32, 32), (12, 24, 36)).save(buf, format="JPEG", quality=85)
+    jpeg = buf.getvalue()
+    app1 = b"Exif\x00\x00" + b"II*\x00\x08\x00\x00\x00\xff"
+    segment = b"\xff\xe1" + (len(app1) + 2).to_bytes(2, "big") + app1
+    raw = b"\xff\xd8" + segment + jpeg[2:]
+    fitted, mime, resized = fit_image_for_claude(raw, "image/jpeg")
+    assert fitted == raw
+    assert mime == "image/jpeg"
+    assert resized is False
+
+
+def test_fit_image_for_claude_enforces_dimension_limit():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from api.claude_vision import fit_image_for_claude
+
+    buf = BytesIO()
+    Image.new("RGB", (240, 40), (30, 30, 200)).save(buf, format="PNG")
+    raw = buf.getvalue()
+    with patch("api.claude_vision.CLAUDE_MAX_DIMENSION", 100):
+        fitted, mime, resized = fit_image_for_claude(raw, "image/png")
+    assert resized is True
+    assert mime == "image/jpeg"
+    image = Image.open(BytesIO(fitted))
+    assert max(image.size) <= 100
+
+
+def test_fit_image_for_claude_resizes_oversized_payload():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from api.claude_vision import CLAUDE_MAX_BASE64_BYTES, fit_image_for_claude
+
+    buf = BytesIO()
+    Image.new("RGB", (1200, 1200), (180, 40, 40)).save(buf, format="PNG")
+    raw = buf.getvalue()
+    with patch("api.claude_vision.CLAUDE_MAX_BASE64_BYTES", 8_000):
+        fitted, mime, resized = fit_image_for_claude(raw, "image/png")
+    assert resized is True
+    assert mime == "image/jpeg"
+    import base64
+
+    assert len(base64.b64encode(fitted)) <= 8_000
+    assert CLAUDE_MAX_BASE64_BYTES > 8_000
 
 
 def test_payload_from_mislabeled_png_data_url_uses_png_media_type():
@@ -204,9 +305,8 @@ def test_run_scan_encodes_png_with_png_mime():
 
     png = _png_bytes()
     with patch("api.scan.database_url", return_value=None), patch(
-        "api.scan.search_products",
-        return_value={"ok": False, "skipped": True, "reason": "test", "products": []},
-    ), patch("api.scan.assess_image", return_value={"status": "ok", "hints": [], "metrics": {}}):
+        "api.scan.assess_image", return_value={"status": "ok", "hints": [], "metrics": {}}
+    ):
         run_scan(png, mime="image/jpeg", analyzer=analyzer)
 
     assert captured["image_url"].startswith("data:image/png;base64,")

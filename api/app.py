@@ -41,8 +41,8 @@ async def analyze_photo(file: UploadFile = File(...)) -> AnalyzeResponse:
         raise HTTPException(status_code=413, detail="Image is larger than 25 MiB")
 
     load_dotenv()
-    if not os.getenv("XAI_API_KEY"):
-        raise HTTPException(status_code=500, detail="XAI_API_KEY is not set")
+    if not os.getenv("ANTHROPIC_API_KEY"):
+        raise HTTPException(status_code=500, detail="ANTHROPIC_API_KEY is not set")
 
     try:
         result = await run_in_threadpool(run_scan, data, file.content_type)

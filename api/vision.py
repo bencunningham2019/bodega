@@ -33,11 +33,20 @@ class Category(str, Enum):
 
 
 class Beverage(BaseModel):
-    brand: str = Field(description="Brand as printed, e.g. 'AriZona'")
-    product_name: str = Field(description="Product line, e.g. 'Green Tea'")
+    brand: str = Field(description="Printed brand, e.g. 'poppi' or 'AriZona'")
+    product_name: str = Field(
+        description=(
+            "Generalized product line or category, broader than brand, "
+            "e.g. 'Prebiotic Soda' or 'Green Tea'"
+        ),
+    )
     variant: Optional[str] = Field(
         default=None,
-        description="Flavor or variant, e.g. 'Zero Sugar' or 'Ginseng and Honey'",
+        description=(
+            "Flavor when one is visible, e.g. 'Ginger Lime'. "
+            "If the label is sugar-free, zero, or diet, include that marker with the flavor, "
+            "e.g. 'Orange Sugar Free'. Use a diet marker alone only when no flavor is printed."
+        ),
     )
     category: Category = Field(description="Beverage category")
     container: str = Field(description="Container type: can, bottle, carton, or other")
@@ -63,7 +72,15 @@ PROMPT = (
     "You catalogue drinks in NYC deli coolers. "
     "List each unique beverage SKU you can see ONCE (one entry per distinct brand + product + variant + size). "
     "Do not count units or facings, and ignore duplicate bottles or cans beside or behind each other. "
-    "Do not guess products you cannot see; if a label is partly hidden or blurry, lower confidence."
+    "Do not guess products you cannot see; if a label is partly hidden or blurry, lower confidence. "
+    "Fill the drink fields this way: "
+    "brand is the printed brand; "
+    "product_name is the generalized product line or category, broader than the brand "
+    "(example: Prebiotic Soda); "
+    "variant is always the flavor when one is visible (example: Ginger Lime). "
+    "If the label is sugar-free, zero, or diet, include that marker with the flavor "
+    "(example: Orange Sugar Free). "
+    "Do not repeat the same words across brand, product_name, and variant unless the label itself does."
 )
 
 

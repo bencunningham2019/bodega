@@ -19,7 +19,7 @@ from api.scan import resolve_analyzer, run_scan
 def main() -> None:
     parser = argparse.ArgumentParser(description="Timed production scan for Grok or Claude.")
     parser.add_argument("photo")
-    parser.add_argument("--analyzer", choices=["grok", "claude"], default="grok")
+    parser.add_argument("--analyzer", choices=["grok", "claude"], default="claude")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
