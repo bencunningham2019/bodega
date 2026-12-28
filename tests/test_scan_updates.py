@@ -324,6 +324,61 @@ def test_sugar_free_flavor_does_not_collapse_to_regular(catalog_session):
     ) == 0.0
 
 
+def test_plural_flavors_match_without_prefix_collisions():
+    peaches = {
+        "off_code": "brand-peaches",
+        "brand": "Brand",
+        "product_name": "Peaches",
+        "quantity": "12 fl oz",
+        "search_text": "brand peaches 12 fl oz",
+    }
+    mangoes = {
+        "off_code": "brand-mangoes",
+        "brand": "Brand",
+        "product_name": "Mangoes",
+        "quantity": "12 fl oz",
+        "search_text": "brand mangoes 12 fl oz",
+    }
+    cherries = {
+        "off_code": "brand-cherries",
+        "brand": "Brand",
+        "product_name": "Cherries",
+        "quantity": "12 fl oz",
+        "search_text": "brand cherries 12 fl oz",
+    }
+    berries = {
+        "off_code": "brand-berries",
+        "brand": "Brand",
+        "product_name": "Berries",
+        "quantity": "12 fl oz",
+        "search_text": "brand berries 12 fl oz",
+    }
+    peach = best_match("Brand", "Soda", "Peach", None, [peaches])
+    mango = best_match("Brand", "Soda", "Mango", None, [mangoes])
+    cherry = best_match("Brand", "Soda", "Cherry", None, [cherries])
+    berry = best_match("Brand", "Soda", "Berry", None, [berries])
+    assert peach is not None and peach["sku"]["off_code"] == "brand-peaches"
+    assert mango is not None and mango["sku"]["off_code"] == "brand-mangoes"
+    assert cherry is not None and cherry["sku"]["off_code"] == "brand-cherries"
+    assert berry is not None and berry["sku"]["off_code"] == "brand-berries"
+    lemonade = {
+        "off_code": "brand-lemonade",
+        "brand": "Brand",
+        "product_name": "Lemonade",
+        "quantity": "12 fl oz",
+        "search_text": "brand lemonade 12 fl oz",
+    }
+    grapefruit = {
+        "off_code": "brand-grapefruit",
+        "brand": "Brand",
+        "product_name": "Grapefruit",
+        "quantity": "12 fl oz",
+        "search_text": "brand grapefruit 12 fl oz",
+    }
+    assert best_match("Brand", "Soda", "Lemon", None, [lemonade]) is None
+    assert best_match("Brand", "Soda", "Grape", None, [grapefruit]) is None
+
+
 def test_legacy_accent_storage_still_loads_sati(tmp_path):
     session = _session_with_rows(
         tmp_path,
@@ -352,5 +407,18 @@ def test_legacy_accent_storage_still_loads_sati(tmp_path):
         hit = best_match("Sati", "CBD Soda", "Organic Ginger", "12 fl oz", candidates)
         assert hit is not None
         assert hit["sku"]["off_code"] == "sati-legacy"
+        ascii_candidates = load_candidates(
+            session,
+            "Sati",
+            product_name="CBD Soda",
+            variant="Organic Ginger",
+        )
+        ascii_codes = {row["off_code"] for row in ascii_candidates}
+        assert "sati-legacy" in ascii_codes
+        ascii_hit = best_match(
+            "Sati", "CBD Soda", "Organic Ginger", "12 fl oz", ascii_candidates
+        )
+        assert ascii_hit is not None
+        assert ascii_hit["sku"]["off_code"] == "sati-legacy"
     finally:
         session.close()

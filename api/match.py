@@ -199,10 +199,24 @@ def candidate_flavor_tokens(candidate: dict[str, Any], brand: str = "") -> list[
     )
 
 
+def _singular_flavor(token: str) -> str:
+    if len(token) > 4 and token.endswith("ies"):
+        return token[:-3] + "y"
+    if len(token) > 4 and token.endswith(("ches", "shes", "xes", "zes", "oes")):
+        return token[:-2]
+    if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+        return token[:-1]
+    return token
+
+
 def _flavor_token_match(left: str, right: str) -> bool:
     if left == right:
         return True
-    return sim(left, right) >= 0.86
+    left_stem = _singular_flavor(left)
+    right_stem = _singular_flavor(right)
+    if left_stem == right_stem:
+        return True
+    return sim(left_stem, right_stem) >= 0.86
 
 
 def flavors_agree(query_flavors: list[str], cand_flavors: list[str]) -> bool:
@@ -552,6 +566,55 @@ def _postgres_prefetch(
     return rows
 
 
+def _brand_folds_match(query_brand: str, stored_brand: Optional[str]) -> bool:
+    brand_n = norm(query_brand)
+    brand_c = compact(query_brand)
+    return bool(brand_n) and (
+        norm(stored_brand) == brand_n or (bool(brand_c) and compact(stored_brand) == brand_c)
+    )
+
+
+def _folded_brand_rows(
+    session: Session,
+    brand: str,
+    cap: int,
+    known_rows: Optional[list[Any]] = None,
+) -> list[Any]:
+    if not norm(brand):
+        return []
+    known_ids = {
+        row.id
+        for row in known_rows or []
+        if _brand_folds_match(brand, getattr(row, "brand", None))
+    }
+    matched_ids = [
+        row.id
+        for row in session.execute(select(Sku.id, Sku.brand)).all()
+        if _brand_folds_match(brand, row.brand) and row.id not in known_ids
+    ]
+    if not matched_ids:
+        return []
+    return list(
+        session.execute(
+            select(*_CANDIDATE_COLUMNS).where(Sku.id.in_(matched_ids[:cap]))
+        ).all()
+    )
+
+
+def _merge_candidate_rows(primary: list[Any], extra: list[Any], cap: int) -> list[Any]:
+    merged: list[Any] = []
+    seen: set[int] = set()
+    # Folded brand hits first so a legacy accent row is not dropped by the cap.
+    for row in [*extra, *primary]:
+        if row.id in seen:
+            continue
+        seen.add(row.id)
+        merged.append(row)
+        if len(merged) >= cap:
+            break
+    return merged
+
+
 def load_candidates(
     session: Session,
     brand: str,
@@ -573,11 +636,17 @@ def load_candidates(
             cap,
             widen=bool(product_name or variant or size),
         )
+        folded_rows = _folded_brand_rows(session, brand, cap, known_rows=rows)
+        rows = _merge_candidate_rows(rows, folded_rows, cap)
         return _finalize_candidates(session, rows, brand_n, cap, merge_aliases=False)
 
     rows = _sqlite_prefetch(session, brand, brand_n, query_text, cap, widen=False)
+    folded_rows = _folded_brand_rows(session, brand, cap, known_rows=rows)
+    rows = _merge_candidate_rows(rows, folded_rows, cap)
     candidates = _finalize_candidates(session, rows, brand_n, cap)
     if brand_n and len(candidates) < WIDEN_IF_FEWER_THAN and (product_name or variant or size):
         rows = _sqlite_prefetch(session, brand, brand_n, query_text, cap, widen=True)
+        folded_rows = _folded_brand_rows(session, brand, cap, known_rows=rows)
+        rows = _merge_candidate_rows(rows, folded_rows, cap)
         candidates = _finalize_candidates(session, rows, brand_n, cap)
     return candidates

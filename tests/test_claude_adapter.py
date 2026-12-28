@@ -170,6 +170,54 @@ def test_sniff_image_mime_detects_png_and_jpeg():
     assert sniff_image_mime(png) == "image/png"
 
 
+def _jpeg_with_orientation(width: int, height: int, orientation: int) -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+
+    image = Image.new("RGB", (width, height), (200, 30, 30))
+    exif = image.getexif()
+    exif[0x0112] = orientation
+    buf = BytesIO()
+    image.save(buf, format="JPEG", quality=90, exif=exif)
+    return buf.getvalue()
+
+
+def test_fit_image_for_claude_applies_exif_orientation():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from api.claude_vision import fit_image_for_claude
+
+    raw = _jpeg_with_orientation(80, 40, 6)
+    with patch("api.claude_vision.CLAUDE_MAX_DIMENSION", 60):
+        fitted, mime, resized = fit_image_for_claude(raw, "image/jpeg")
+    assert resized is True
+    assert mime == "image/jpeg"
+    image = Image.open(BytesIO(fitted))
+    assert image.size[1] > image.size[0]
+    assert abs((image.size[1] / image.size[0]) - 2) < 0.2
+
+
+def test_fit_image_for_claude_enforces_dimension_limit():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from api.claude_vision import fit_image_for_claude
+
+    buf = BytesIO()
+    Image.new("RGB", (240, 40), (30, 30, 200)).save(buf, format="PNG")
+    raw = buf.getvalue()
+    with patch("api.claude_vision.CLAUDE_MAX_DIMENSION", 100):
+        fitted, mime, resized = fit_image_for_claude(raw, "image/png")
+    assert resized is True
+    assert mime == "image/jpeg"
+    image = Image.open(BytesIO(fitted))
+    assert max(image.size) <= 100
+
+
 def test_fit_image_for_claude_resizes_oversized_payload():
     from io import BytesIO
 

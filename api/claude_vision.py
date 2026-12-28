@@ -19,6 +19,8 @@ CLAUDE_EFFORT = os.getenv("CLAUDE_EFFORT", "medium")
 CLAUDE_MAX_TOKENS = int(os.getenv("CLAUDE_MAX_TOKENS", "20000"))
 # Claude API limit is 10 MB of base64 image payload.
 CLAUDE_MAX_BASE64_BYTES = 10 * 1024 * 1024
+# Claude rejects images wider or taller than 8000 px.
+CLAUDE_MAX_DIMENSION = 8000
 INPUT_USD_PER_MTOK = 4.0
 OUTPUT_USD_PER_MTOK = 20.0
 
@@ -56,15 +58,35 @@ def map_cascade_effort(reasoning_effort: Optional[str]) -> str:
     return mapped
 
 
+def _image_dimensions(data: bytes) -> tuple[int, int]:
+    from io import BytesIO
+
+    from PIL import Image, ImageOps
+
+    image = ImageOps.exif_transpose(Image.open(BytesIO(data)))
+    return image.size
+
+
 def fit_image_for_claude(data: bytes, mime: str) -> tuple[bytes, str, bool]:
-    if len(base64.b64encode(data)) <= CLAUDE_MAX_BASE64_BYTES:
+    width, height = _image_dimensions(data)
+    within_bytes = len(base64.b64encode(data)) <= CLAUDE_MAX_BASE64_BYTES
+    within_dimensions = max(width, height) <= CLAUDE_MAX_DIMENSION
+    if within_bytes and within_dimensions:
         return data, mime, False
 
     from io import BytesIO
 
-    from PIL import Image
+    from PIL import Image, ImageOps
 
-    image = Image.open(BytesIO(data)).convert("RGB")
+    image = ImageOps.exif_transpose(Image.open(BytesIO(data))).convert("RGB")
+    if max(image.size) > CLAUDE_MAX_DIMENSION:
+        scale = CLAUDE_MAX_DIMENSION / max(image.size)
+        image = image.resize(
+            (
+                max(1, int(image.size[0] * scale)),
+                max(1, int(image.size[1] * scale)),
+            )
+        )
     quality = 85
     scale = 1.0
     fitted = data
@@ -72,14 +94,20 @@ def fit_image_for_claude(data: bytes, mime: str) -> tuple[bytes, str, bool]:
     for _ in range(10):
         work = image
         if scale < 1.0:
-            width, height = image.size
             work = image.resize(
-                (max(1, int(width * scale)), max(1, int(height * scale)))
+                (
+                    max(1, int(image.size[0] * scale)),
+                    max(1, int(image.size[1] * scale)),
+                )
             )
         buf = BytesIO()
         work.save(buf, format="JPEG", quality=quality, optimize=True)
         fitted = buf.getvalue()
-        if len(base64.b64encode(fitted)) <= CLAUDE_MAX_BASE64_BYTES:
+        fitted_width, fitted_height = work.size
+        if (
+            len(base64.b64encode(fitted)) <= CLAUDE_MAX_BASE64_BYTES
+            and max(fitted_width, fitted_height) <= CLAUDE_MAX_DIMENSION
+        ):
             return fitted, fitted_mime, True
         if quality > 50:
             quality -= 10
@@ -87,7 +115,8 @@ def fit_image_for_claude(data: bytes, mime: str) -> tuple[bytes, str, bool]:
             scale *= 0.8
     raise ValueError(
         f"image is {len(base64.b64encode(fitted))} base64 bytes after resizing; "
-        f"Claude's image limit is {CLAUDE_MAX_BASE64_BYTES} base64 bytes."
+        f"Claude's image limit is {CLAUDE_MAX_BASE64_BYTES} base64 bytes "
+        f"and {CLAUDE_MAX_DIMENSION} px."
     )
 
 
