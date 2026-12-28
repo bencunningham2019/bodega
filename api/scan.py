@@ -97,7 +97,14 @@ def _load_cached_candidates(
     beverage: Beverage,
     candidate_cache: Optional[dict[str, list[dict[str, Any]]]],
 ) -> list[dict[str, Any]]:
-    cache_key = norm(beverage.brand)
+    cache_key = "|".join(
+        [
+            norm(beverage.brand),
+            norm(beverage.product_name),
+            norm(beverage.variant),
+            norm(beverage.size),
+        ]
+    )
     if candidate_cache is not None and cache_key in candidate_cache:
         return candidate_cache[cache_key]
     candidates = load_candidates(

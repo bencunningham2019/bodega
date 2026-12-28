@@ -475,3 +475,126 @@ def test_prefetch_hit_survives_many_legacy_brand_rows(tmp_path):
         assert hit["sku"]["off_code"] == "sati-ginger-ascii"
     finally:
         session.close()
+
+
+def test_legacy_accent_row_survives_full_prefetch_cap(tmp_path):
+    rows = [
+        Sku(
+            off_code=f"sati-ascii-{index}",
+            brand="Sati",
+            product_name=f"Other Flavor {index}",
+            quantity="12 fl oz",
+            categories="en:beverages",
+            search_text=f"sati other flavor {index} 12 fl oz",
+            source="test",
+            updated_at=datetime.now(timezone.utc),
+        )
+        for index in range(120)
+    ]
+    rows.append(
+        Sku(
+            off_code="sati-legacy-ginger",
+            brand="Säti",
+            product_name="CBD Soda Organic Ginger",
+            quantity="12 fl oz",
+            categories="en:beverages",
+            search_text="s ti cbd soda organic ginger 12 fl oz",
+            source="test",
+            updated_at=datetime.now(timezone.utc),
+        )
+    )
+    session = _session_with_rows(tmp_path, rows)
+    try:
+        candidates = load_candidates(
+            session,
+            "Sati",
+            product_name="CBD Soda",
+            variant="Organic Ginger",
+        )
+        codes = {row["off_code"] for row in candidates}
+        assert "sati-legacy-ginger" in codes
+        hit = best_match("Sati", "CBD Soda", "Organic Ginger", "12 fl oz", candidates)
+        assert hit is not None
+        assert hit["sku"]["off_code"] == "sati-legacy-ginger"
+    finally:
+        session.close()
+
+
+def test_candidate_cache_key_includes_flavor(tmp_path):
+    session = _session_with_rows(
+        tmp_path,
+        [
+            _sku("trip-peach", "TRIP", "Peach Ginger"),
+            _sku("trip-blood", "TRIP", "Blood Orange"),
+        ],
+    )
+    cache = {}
+    try:
+        peach = Beverage(
+            brand="TRIP",
+            product_name="Mindful Blend Sparkling Drink",
+            variant="Peach Ginger",
+            category=Category.other,
+            container="can",
+            confidence=0.9,
+        )
+        blood = Beverage(
+            brand="TRIP",
+            product_name="Mindful Blend Sparkling Drink",
+            variant="Blood Orange",
+            category=Category.other,
+            container="can",
+            confidence=0.9,
+        )
+        peach_hit = match_beverage(session, peach, cache)
+        blood_hit = match_beverage(session, blood, cache)
+        assert peach_hit["sku"]["off_code"] == "trip-peach"
+        assert blood_hit["sku"]["off_code"] == "trip-blood"
+        assert len(cache) == 2
+    finally:
+        session.close()
+
+
+def test_gatorlyte_line_does_not_match_regular_gatorade(tmp_path):
+    session = _session_with_rows(
+        tmp_path,
+        [
+            _sku("gatorade-strawberry", "Gatorade", "Strawberry kiwi", "20 oz"),
+            _sku(
+                "gatorlyte-strawberry",
+                "Gatorade, Gatorlyte",
+                "Strawberry Kiwi Electrolyte Beverage",
+                "591 mL",
+            ),
+            _sku(
+                "gatorlyte-brand-cherry",
+                "Gatorlyte",
+                "Gatorlyte Rapid Rehydration Cherry Lime",
+            ),
+        ],
+    )
+    try:
+        candidates = load_candidates(
+            session,
+            "Gatorade",
+            product_name="Gatorlyte",
+            variant="Strawberry Kiwi",
+        )
+        codes = {row["off_code"] for row in candidates}
+        assert "gatorlyte-strawberry" in codes
+        hit = best_match("Gatorade", "Gatorlyte", "Strawberry Kiwi", None, candidates)
+        assert hit is not None
+        assert hit["sku"]["off_code"] == "gatorlyte-strawberry"
+        cherry = load_candidates(
+            session,
+            "Gatorade",
+            product_name="Gatorlyte",
+            variant="Cherry Lime",
+        )
+        cherry_codes = {row["off_code"] for row in cherry}
+        assert "gatorlyte-brand-cherry" in cherry_codes
+        cherry_hit = best_match("Gatorade", "Gatorlyte", "Cherry Lime", None, cherry)
+        assert cherry_hit is not None
+        assert cherry_hit["sku"]["off_code"] == "gatorlyte-brand-cherry"
+    finally:
+        session.close()

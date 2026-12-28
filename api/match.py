@@ -244,7 +244,28 @@ def _brand_in_text(brand_n: str, text_n: str) -> bool:
     return bool(brand_c) and brand_c == text_c
 
 
-def brands_agree(brand: str, candidate: dict[str, Any]) -> bool:
+def _product_line_tokens(brand: str, product_name: Optional[str]) -> list[str]:
+    return [token for token in flavor_tokens(product_name, brand=brand) if len(token) >= 4]
+
+
+def _candidate_tokens(candidate: dict[str, Any]) -> set[str]:
+    blob = " ".join(
+        part
+        for part in (
+            candidate.get("brand") or "",
+            candidate.get("product_name") or "",
+            candidate.get("search_text") or "",
+        )
+        if part
+    )
+    return set(norm(blob).split())
+
+
+def brands_agree(
+    brand: str,
+    candidate: dict[str, Any],
+    product_name: Optional[str] = None,
+) -> bool:
     brand_n = norm(brand)
     if not brand_n:
         return True
@@ -261,7 +282,11 @@ def brands_agree(brand: str, candidate: dict[str, Any]) -> bool:
         or sim(brand_n, cand_brand) >= BRAND_SIMILARITY_MIN
     ):
         return True
-    return _brand_in_text(brand_n, cand_search) or _brand_in_text(brand_n, cand_brand)
+    if _brand_in_text(brand_n, cand_search) or _brand_in_text(brand_n, cand_brand):
+        return True
+    # A named product line such as Gatorlyte can be the stored brand.
+    cand_brand_tokens = set(cand_brand.split())
+    return any(token in cand_brand_tokens for token in _product_line_tokens(brand, product_name))
 
 
 def score_candidate(
@@ -280,7 +305,17 @@ def score_candidate(
     cand_qty = norm(candidate.get("quantity"))
     cand_search = norm(candidate.get("search_text") or f"{cand_brand} {cand_name} {cand_qty}")
 
-    if not brands_agree(brand, candidate):
+    if not brands_agree(brand, candidate, product_name):
+        return 0.0
+    product_n = norm(product_name)
+    # A one-word product line such as Gatorlyte must appear on the SKU.
+    if (
+        product_n
+        and product_n != brand_n
+        and len(product_n.split()) == 1
+        and product_n not in STOP_TOKENS
+        and product_n not in _candidate_tokens(candidate)
+    ):
         return 0.0
     if not flavors_agree(
         query_flavor_tokens(brand, product_name, variant),
@@ -374,8 +409,12 @@ def _like_pattern(value: str) -> str:
     return f"%{escaped}%"
 
 
-def _passes_brand_gate(brand_n: str, payload: dict[str, Any]) -> bool:
-    return brands_agree(brand_n, payload)
+def _passes_brand_gate(
+    brand_n: str,
+    payload: dict[str, Any],
+    product_name: Optional[str] = None,
+) -> bool:
+    return brands_agree(brand_n, payload, product_name)
 
 
 def _alias_map(session: Session, sku_ids: list[int]) -> dict[int, list[str]]:
@@ -394,6 +433,7 @@ def _finalize_candidates(
     brand_n: str,
     cap: int,
     merge_aliases: bool = True,
+    product_name: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     alias_by_sku = _alias_map(session, [row.id for row in rows]) if merge_aliases else {}
     candidates: list[dict[str, Any]] = []
@@ -405,11 +445,26 @@ def _finalize_candidates(
         payload = sku_candidate_dict(row)
         extra = " ".join(alias_by_sku.get(row.id, []))
         payload["search_text"] = f"{row.search_text or ''} {extra}".strip()
-        if _passes_brand_gate(brand_n, payload):
+        if _passes_brand_gate(brand_n, payload, product_name):
             candidates.append(payload)
         if len(candidates) >= cap:
             break
     return candidates
+
+
+def _merge_finalized(
+    primary: list[dict[str, Any]],
+    extra: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in [*primary, *extra]:
+        code = str(row.get("off_code") or row.get("id") or "")
+        if code in seen:
+            continue
+        seen.add(code)
+        merged.append(row)
+    return merged
 
 
 _CANDIDATE_COLUMNS = (
@@ -454,6 +509,10 @@ def _sqlite_prefetch(
                     f"%{brand_c}%"
                 )
             )
+        for token in _product_line_tokens(brand, query_text):
+            token_pattern = _like_pattern(token)
+            clauses.append(Sku.search_text.ilike(token_pattern, escape="\\"))
+            clauses.append(Sku.brand.ilike(token_pattern, escape="\\"))
         if widen and query_text:
             for token in query_text.split():
                 if len(token) < 3:
@@ -461,8 +520,10 @@ def _sqlite_prefetch(
                 token_pattern = _like_pattern(token)
                 clauses.append(Sku.search_text.ilike(token_pattern, escape="\\"))
         stmt = stmt.where(or_(*clauses))
-    stmt = stmt.limit(cap)
-    return list(session.execute(stmt).all())
+    rows = list(session.execute(stmt.limit(max(cap * 10, 400))).all())
+    rank_text = query_text or brand_n
+    rows.sort(key=lambda row: sim(norm(row.search_text), rank_text), reverse=True)
+    return rows[:cap]
 
 
 def _postgres_prefetch(
@@ -491,7 +552,28 @@ def _postgres_prefetch(
     legacy_pattern = _like_pattern(legacy_norm(brand) or brand_n)
     raw_pattern = _like_pattern((brand or "").strip().lower() or brand_n)
     brand_c = compact(brand)
-    candidate_sql = """
+    product_tokens = _product_line_tokens(brand, query_text)
+    product_clauses = []
+    params = {
+        "pattern": pattern,
+        "legacy_pattern": legacy_pattern,
+        "raw_pattern": raw_pattern,
+        "brand_c": brand_c,
+        "brand": brand,
+        "sim_threshold": PG_BRAND_SIMILARITY,
+        "rank_text": query_text or brand_n,
+        "cap": cap,
+    }
+    for index, token in enumerate(product_tokens):
+        key = f"product_{index}"
+        product_clauses.append(
+            f"search_text ILIKE :{key} ESCAPE '\\' OR brand ILIKE :{key} ESCAPE '\\'"
+        )
+        params[key] = _like_pattern(token)
+    product_sql = ""
+    if product_clauses:
+        product_sql = " OR " + " OR ".join(product_clauses)
+    candidate_sql = f"""
         SELECT id, off_code, brand, product_name, quantity,
                trim(search_text || ' ' || coalesce((
                     SELECT string_agg(alias, ' ')
@@ -507,6 +589,7 @@ def _postgres_prefetch(
                OR brand ILIKE :pattern ESCAPE '\\'
                OR brand ILIKE :raw_pattern ESCAPE '\\'
                OR replace(lower(coalesce(brand, '')), ' ', '') = :brand_c
+               {product_sql}
             UNION
             SELECT s.id, s.off_code, s.brand, s.product_name, s.quantity, s.search_text, s.source
             FROM sku_aliases AS a
@@ -518,21 +601,7 @@ def _postgres_prefetch(
         ORDER BY similarity(search_text, :rank_text) DESC
         LIMIT :cap
     """
-    rows = list(
-        session.execute(
-            text(candidate_sql),
-            {
-                "pattern": pattern,
-                "legacy_pattern": legacy_pattern,
-                "raw_pattern": raw_pattern,
-                "brand_c": brand_c,
-                "brand": brand,
-                "sim_threshold": PG_BRAND_SIMILARITY,
-                "rank_text": brand_n,
-                "cap": cap,
-            },
-        ).all()
-    )
+    rows = list(session.execute(text(candidate_sql), params).all())
     if len(rows) < WIDEN_IF_FEWER_THAN and query_text:
         widen_rows = session.execute(
             text(
@@ -660,16 +729,25 @@ def load_candidates(
             widen=bool(product_name or variant or size),
         )
         folded_rows = _folded_brand_rows(session, brand, cap, known_rows=rows)
-        rows = _merge_candidate_rows(rows, folded_rows)
-        return _finalize_candidates(session, rows, brand_n, cap, merge_aliases=False)
+        prefetch_candidates = _finalize_candidates(
+            session, rows, brand_n, cap, merge_aliases=False, product_name=product_name
+        )
+        folded_candidates = _finalize_candidates(
+            session, folded_rows, brand_n, cap, merge_aliases=False, product_name=product_name
+        )
+        return _merge_finalized(prefetch_candidates, folded_candidates)
 
     rows = _sqlite_prefetch(session, brand, brand_n, query_text, cap, widen=False)
     folded_rows = _folded_brand_rows(session, brand, cap, known_rows=rows)
-    rows = _merge_candidate_rows(rows, folded_rows)
-    candidates = _finalize_candidates(session, rows, brand_n, cap)
+    candidates = _merge_finalized(
+        _finalize_candidates(session, rows, brand_n, cap, product_name=product_name),
+        _finalize_candidates(session, folded_rows, brand_n, cap, product_name=product_name),
+    )
     if brand_n and len(candidates) < WIDEN_IF_FEWER_THAN and (product_name or variant or size):
         rows = _sqlite_prefetch(session, brand, brand_n, query_text, cap, widen=True)
         folded_rows = _folded_brand_rows(session, brand, cap, known_rows=rows)
-        rows = _merge_candidate_rows(rows, folded_rows)
-        candidates = _finalize_candidates(session, rows, brand_n, cap)
+        candidates = _merge_finalized(
+            _finalize_candidates(session, rows, brand_n, cap, product_name=product_name),
+            _finalize_candidates(session, folded_rows, brand_n, cap, product_name=product_name),
+        )
     return candidates
