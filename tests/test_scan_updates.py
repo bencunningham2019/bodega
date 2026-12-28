@@ -748,6 +748,35 @@ def test_multiword_product_line_matches_same_catalog_brand(tmp_path):
         session.close()
 
 
+def test_generic_product_lines_do_not_stand_in_for_brand():
+    green_tea = {
+        "off_code": "generic-green-tea",
+        "brand": "Green Tea",
+        "product_name": "Lemon",
+        "quantity": "12 fl oz",
+        "search_text": "green tea lemon 12 fl oz",
+    }
+    prebiotic = {
+        "off_code": "generic-prebiotic",
+        "brand": "Prebiotic Soda",
+        "product_name": "Vintage Cola",
+        "quantity": "12 fl oz",
+        "search_text": "prebiotic soda vintage cola 12 fl oz",
+    }
+    glow = {
+        "off_code": "glow-up-apple",
+        "brand": "Glow Up",
+        "product_name": "Glow Up Apple Ginger",
+        "quantity": "12 fl oz",
+        "search_text": "glow up glow up apple ginger 12 fl oz",
+    }
+    assert best_match("Arizona", "Green Tea", "Lemon", "12 fl oz", [green_tea]) is None
+    assert best_match("Olipop", "Prebiotic Soda", "Vintage Cola", "12 fl oz", [prebiotic]) is None
+    hit = best_match("Melting Forest", "Glow Up", "Apple Ginger", "12 fl oz", [glow])
+    assert hit is not None
+    assert hit["sku"]["off_code"] == "glow-up-apple"
+
+
 def test_spaced_parent_brand_can_carry_product_line():
     spaced = {
         "off_code": "gator-ade-lyte",

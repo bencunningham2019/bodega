@@ -275,9 +275,11 @@ def _product_line_is_stored_brand(
     line_n = norm(product_name)
     if not line_n:
         return False
-    if line_n in STOP_TOKENS or line_n in CATEGORY_TOKENS:
+    line_tokens = line_n.split()
+    # Generic wording such as Green Tea or Prebiotic Soda is not a named line.
+    if any(token in STOP_TOKENS or token in CATEGORY_TOKENS for token in line_tokens):
         return False
-    if len(line_n.split()) == 1 and len(line_n) < 4:
+    if len(line_tokens) == 1 and len(line_n) < 4:
         return False
     cand_brand = norm(candidate.get("brand"))
     if not cand_brand:
