@@ -170,6 +170,26 @@ def test_sniff_image_mime_detects_png_and_jpeg():
     assert sniff_image_mime(png) == "image/png"
 
 
+def test_fit_image_for_claude_resizes_oversized_payload():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from api.claude_vision import CLAUDE_MAX_BASE64_BYTES, fit_image_for_claude
+
+    buf = BytesIO()
+    Image.new("RGB", (1200, 1200), (180, 40, 40)).save(buf, format="PNG")
+    raw = buf.getvalue()
+    with patch("api.claude_vision.CLAUDE_MAX_BASE64_BYTES", 8_000):
+        fitted, mime, resized = fit_image_for_claude(raw, "image/png")
+    assert resized is True
+    assert mime == "image/jpeg"
+    import base64
+
+    assert len(base64.b64encode(fitted)) <= 8_000
+    assert CLAUDE_MAX_BASE64_BYTES > 8_000
+
+
 def test_payload_from_mislabeled_png_data_url_uses_png_media_type():
     png = _png_bytes()
     mislabeled = bytes_to_data_url(png, "image/jpeg")

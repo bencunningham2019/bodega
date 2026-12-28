@@ -44,7 +44,8 @@ class Beverage(BaseModel):
         default=None,
         description=(
             "Flavor when one is visible, e.g. 'Ginger Lime'. "
-            "Use another variant such as 'Zero Sugar' only when no flavor is printed."
+            "If the label is sugar-free, zero, or diet, include that marker with the flavor, "
+            "e.g. 'Orange Sugar Free'. Use a diet marker alone only when no flavor is printed."
         ),
     )
     category: Category = Field(description="Beverage category")
@@ -77,6 +78,8 @@ PROMPT = (
     "product_name is the generalized product line or category, broader than the brand "
     "(example: Prebiotic Soda); "
     "variant is always the flavor when one is visible (example: Ginger Lime). "
+    "If the label is sugar-free, zero, or diet, include that marker with the flavor "
+    "(example: Orange Sugar Free). "
     "Do not repeat the same words across brand, product_name, and variant unless the label itself does."
 )
 

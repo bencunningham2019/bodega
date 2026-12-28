@@ -8,6 +8,7 @@ from api.match import best_match, load_candidates, norm, score_candidate
 from api.scan import match_beverage, run_scan
 from api.vision import PROMPT, Beverage, Category, ShelfScan
 from scripts.import_off_beverages import import_dump
+from tests.test_pipeline import _match, catalog_session  # noqa: F401
 
 
 FIXTURE = Path("tests/fixtures/off_beverages_sample.jsonl")
@@ -29,6 +30,7 @@ def test_drink_field_rules_are_in_shared_schema_and_prompt():
     assert "prebiotic soda" in prompt
     assert "ginger lime" in prompt
     assert "always the flavor" in prompt
+    assert "sugar-free" in prompt or "sugar free" in variant
     assert "do not repeat the same words" in prompt
     assert CLAUDE_PROMPT == PROMPT
 
@@ -253,5 +255,102 @@ def test_match_beverage_keeps_vision_fields_when_unmatched(tmp_path):
         assert result["brand"] == "Melting Forest"
         assert result["product_name"] == "Glow Up"
         assert result["variant"] == "Apple Ginger"
+    finally:
+        session.close()
+
+
+def test_spaced_brand_spellings_match_and_are_not_flavors(tmp_path):
+    session = _session_with_rows(tmp_path, [_sku("7up-spaced", "7 Up", "7 Up", "2 L")])
+    try:
+        candidates = load_candidates(session, "7up", product_name="7 Up")
+        hit = best_match("7up", "7 Up", None, "2 L", candidates)
+        assert hit is not None
+        assert hit["sku"]["off_code"] == "7up-spaced"
+        reverse = load_candidates(session, "7 Up", product_name="7up")
+        reverse_hit = best_match("7 Up", "7up", None, "2 L", reverse)
+        assert reverse_hit is not None
+        assert reverse_hit["sku"]["off_code"] in {"7up-spaced", "5012345678904"}
+    finally:
+        session.close()
+
+
+def test_flavor_prefixes_do_not_match_different_products():
+    lemonade = {
+        "off_code": "brand-lemonade",
+        "brand": "Brand",
+        "product_name": "Lemonade",
+        "quantity": "12 fl oz",
+        "search_text": "brand lemonade 12 fl oz",
+    }
+    grapefruit = {
+        "off_code": "brand-grapefruit",
+        "brand": "Brand",
+        "product_name": "Grapefruit",
+        "quantity": "12 fl oz",
+        "search_text": "brand grapefruit 12 fl oz",
+    }
+    lemon = {
+        "off_code": "brand-lemon",
+        "brand": "Brand",
+        "product_name": "Lemon",
+        "quantity": "12 fl oz",
+        "search_text": "brand lemon 12 fl oz",
+    }
+    assert best_match("Brand", "Soda", "Lemon", None, [lemonade]) is None
+    assert best_match("Brand", "Soda", "Grape", None, [grapefruit]) is None
+    hit = best_match("Brand", "Soda", "Lemon", None, [lemonade, lemon])
+    assert hit is not None
+    assert hit["sku"]["off_code"] == "brand-lemon"
+
+
+def test_sugar_free_flavor_does_not_collapse_to_regular(catalog_session):
+    sugar_free = _match(catalog_session, "Tango", "Tango", "Orange Sugar Free")
+    assert sugar_free is not None
+    assert sugar_free["sku"]["off_code"] == "5012345678902"
+    regular = _match(catalog_session, "Tango", "Tango", "Orange")
+    assert regular is not None
+    assert regular["sku"]["off_code"] == "5012345678901"
+    assert score_candidate(
+        "Tango",
+        "Tango",
+        "Orange Sugar Free",
+        None,
+        {
+            "brand": "Tango",
+            "product_name": "Orange",
+            "quantity": "2 L",
+            "search_text": "tango orange 2 l",
+        },
+    ) == 0.0
+
+
+def test_legacy_accent_storage_still_loads_sati(tmp_path):
+    session = _session_with_rows(
+        tmp_path,
+        [
+            Sku(
+                off_code="sati-legacy",
+                brand="Säti",
+                product_name="CBD Soda Organic Ginger",
+                quantity="12 fl oz",
+                categories="en:beverages",
+                search_text="s ti cbd soda organic ginger 12 fl oz",
+                source="test",
+                updated_at=datetime.now(timezone.utc),
+            )
+        ],
+    )
+    try:
+        candidates = load_candidates(
+            session,
+            "Säti",
+            product_name="CBD Soda",
+            variant="Organic Ginger",
+        )
+        codes = {row["off_code"] for row in candidates}
+        assert "sati-legacy" in codes
+        hit = best_match("Sati", "CBD Soda", "Organic Ginger", "12 fl oz", candidates)
+        assert hit is not None
+        assert hit["sku"]["off_code"] == "sati-legacy"
     finally:
         session.close()

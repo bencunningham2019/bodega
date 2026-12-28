@@ -56,15 +56,52 @@ def map_cascade_effort(reasoning_effort: Optional[str]) -> str:
     return mapped
 
 
+def fit_image_for_claude(data: bytes, mime: str) -> tuple[bytes, str, bool]:
+    if len(base64.b64encode(data)) <= CLAUDE_MAX_BASE64_BYTES:
+        return data, mime, False
+
+    from io import BytesIO
+
+    from PIL import Image
+
+    image = Image.open(BytesIO(data)).convert("RGB")
+    quality = 85
+    scale = 1.0
+    fitted = data
+    fitted_mime = "image/jpeg"
+    for _ in range(10):
+        work = image
+        if scale < 1.0:
+            width, height = image.size
+            work = image.resize(
+                (max(1, int(width * scale)), max(1, int(height * scale)))
+            )
+        buf = BytesIO()
+        work.save(buf, format="JPEG", quality=quality, optimize=True)
+        fitted = buf.getvalue()
+        if len(base64.b64encode(fitted)) <= CLAUDE_MAX_BASE64_BYTES:
+            return fitted, fitted_mime, True
+        if quality > 50:
+            quality -= 10
+        else:
+            scale *= 0.8
+    raise ValueError(
+        f"image is {len(base64.b64encode(fitted))} base64 bytes after resizing; "
+        f"Claude's image limit is {CLAUDE_MAX_BASE64_BYTES} base64 bytes."
+    )
+
+
 def photo_payload(path: Path) -> tuple[str, str, dict[str, Any]]:
     data = path.read_bytes()
-    b64 = base64.b64encode(data).decode("ascii")
     media_type = sniff_image_mime(data)
+    data, media_type, resized = fit_image_for_claude(data, media_type)
+    b64 = base64.b64encode(data).decode("ascii")
     meta = {
         "path": str(path),
         "bytes": len(data),
         "base64_bytes": len(b64),
         "within_claude_limit": len(b64) <= CLAUDE_MAX_BASE64_BYTES,
+        "resized_for_claude": resized,
     }
     if not meta["within_claude_limit"]:
         raise ValueError(
@@ -79,13 +116,17 @@ def payload_from_source(source: str | Path) -> tuple[str, str, dict[str, Any]]:
     if text.startswith("data:") and ";base64," in text:
         header, b64 = text.split(",", 1)
         declared = header[5:].split(";")[0] or "image/jpeg"
-        media_type = sniff_image_mime(base64.b64decode(b64), declared)
+        raw = base64.b64decode(b64)
+        media_type = sniff_image_mime(raw, declared)
+        raw, media_type, resized = fit_image_for_claude(raw, media_type)
+        b64 = base64.b64encode(raw).decode("ascii")
         meta = {
             "path": None,
             "source": "data_url",
-            "bytes": (len(b64) * 3) // 4,
+            "bytes": len(raw),
             "base64_bytes": len(b64),
             "within_claude_limit": len(b64) <= CLAUDE_MAX_BASE64_BYTES,
+            "resized_for_claude": resized,
         }
         if not meta["within_claude_limit"]:
             raise ValueError(

@@ -3,7 +3,7 @@ import re
 import unicodedata
 from typing import Any, Optional
 
-from sqlalchemy import exists, or_, select, text
+from sqlalchemy import exists, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from api.db import Sku, SkuAlias
@@ -70,11 +70,30 @@ def fold_accents(value: str) -> str:
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
 
 
+def legacy_norm(value: Optional[str]) -> str:
+    """Normalize without accent folding, matching search_text stored before this change."""
+    text = re.sub(r"[-_]+", " ", (value or "").lower())
+    text = re.sub(r"[^a-z0-9.\s]", " ", text)
+    return " ".join(text.split())
+
+
 def norm(value: Optional[str]) -> str:
     text = fold_accents(value or "").lower()
     text = re.sub(r"[-_]+", " ", text)
     text = re.sub(r"[^a-z0-9.\s]", " ", text)
     return " ".join(text.split())
+
+
+def compact(value: Optional[str]) -> str:
+    return norm(value).replace(" ", "").replace(".", "")
+
+
+def brand_lookup_keys(brand: Optional[str]) -> list[str]:
+    keys: list[str] = []
+    for key in (norm(brand), legacy_norm(brand), (brand or "").strip().lower()):
+        if key and key not in keys:
+            keys.append(key)
+    return keys
 
 
 def sim(a: str, b: str) -> float:
@@ -116,17 +135,41 @@ def _is_size_token(token: str) -> bool:
     return token in SIZE_TOKENS or any(ch.isdigit() for ch in token)
 
 
-def flavor_tokens(*parts: Optional[str], brand: str = "") -> list[str]:
+def _strip_brand_tokens(tokens: list[str], brand: str) -> list[str]:
     brand_tokens = set(norm(brand).split())
+    brand_c = compact(brand)
+    kept: list[str] = []
+    i = 0
+    while i < len(tokens):
+        consumed = False
+        if brand_c:
+            acc = ""
+            for j in range(i, len(tokens)):
+                acc += tokens[j]
+                if acc == brand_c:
+                    i = j + 1
+                    consumed = True
+                    break
+                if not brand_c.startswith(acc):
+                    break
+        if consumed:
+            continue
+        token = tokens[i]
+        if token in brand_tokens or compact(token) == brand_c:
+            i += 1
+            continue
+        kept.append(token)
+        i += 1
+    return kept
+
+
+def flavor_tokens(*parts: Optional[str], brand: str = "") -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
     for part in parts:
-        for token in norm(part).split():
-            if (
-                token in STOP_TOKENS
-                or token in brand_tokens
-                or _is_size_token(token)
-            ):
+        tokens = _strip_brand_tokens(norm(part).split(), brand)
+        for token in tokens:
+            if token in STOP_TOKENS or _is_size_token(token):
                 continue
             if token not in seen:
                 seen.add(token)
@@ -159,9 +202,6 @@ def candidate_flavor_tokens(candidate: dict[str, Any], brand: str = "") -> list[
 def _flavor_token_match(left: str, right: str) -> bool:
     if left == right:
         return True
-    shorter, longer = (left, right) if len(left) <= len(right) else (right, left)
-    if len(shorter) >= 4 and longer.startswith(shorter):
-        return True
     return sim(left, right) >= 0.86
 
 
@@ -181,7 +221,11 @@ def flavors_agree(query_flavors: list[str], cand_flavors: list[str]) -> bool:
 def _brand_in_text(brand_n: str, text_n: str) -> bool:
     if not brand_n or not text_n:
         return False
-    return f" {brand_n} " in f" {text_n} "
+    if f" {brand_n} " in f" {text_n} ":
+        return True
+    brand_c = compact(brand_n)
+    text_c = compact(text_n)
+    return bool(brand_c) and brand_c == text_c
 
 
 def brands_agree(brand: str, candidate: dict[str, Any]) -> bool:
@@ -193,7 +237,13 @@ def brands_agree(brand: str, candidate: dict[str, Any]) -> bool:
         candidate.get("search_text")
         or f"{candidate.get('brand') or ''} {candidate.get('product_name') or ''}"
     )
-    if cand_brand and (brand_n == cand_brand or sim(brand_n, cand_brand) >= BRAND_SIMILARITY_MIN):
+    brand_c = compact(brand_n)
+    cand_brand_c = compact(cand_brand)
+    if cand_brand and (
+        brand_n == cand_brand
+        or (brand_c and brand_c == cand_brand_c)
+        or sim(brand_n, cand_brand) >= BRAND_SIMILARITY_MIN
+    ):
         return True
     return _brand_in_text(brand_n, cand_search) or _brand_in_text(brand_n, cand_brand)
 
@@ -222,26 +272,28 @@ def score_candidate(
     ):
         return 0.0
 
-    brand_score = max(sim(brand_n, cand_brand), sim(brand_n, cand_search))
-    if brand_n and not _brand_in_text(brand_n, cand_search) and brand_score < BRAND_SIMILARITY_MIN:
-        return 0.0
+    brand_score = max(
+        sim(brand_n, cand_brand),
+        sim(brand_n, cand_search),
+        1.0 if compact(brand_n) and compact(brand_n) == compact(cand_brand) else 0.0,
+    )
 
     query = sku_query_text(brand, product_name, variant, size)
     name_score = max(sim(product_n, cand_name), sim(query, cand_search))
 
-    query_variants = _variant_tokens(" ".join(p for p in [product_n, variant_n] if p))
+    query_variants = _variant_tokens(" ".join(p for p in [brand_n, product_n, variant_n] if p))
     cand_variants = _variant_tokens(cand_search)
     variant_markers = {"zero", "sugarfree", "diet", "cherry", "orange", "lemon"}
     query_marks = query_variants & variant_markers
     cand_marks = cand_variants & variant_markers
+    wants_diet = bool(query_marks & {"zero", "sugarfree", "diet"})
+    cand_diet = bool(cand_marks & {"zero", "sugarfree", "diet"})
+    # Sugar-free / zero must not collapse into the regular SKU.
+    if wants_diet != cand_diet:
+        return 0.0
     variant_score = 1.0
     if query_marks:
         variant_score = 1.0 if query_marks <= cand_marks or query_marks & cand_marks else 0.35
-        # Sugar-free / zero must not collapse into the regular SKU.
-        wants_diet = bool(query_marks & {"zero", "sugarfree", "diet"})
-        cand_diet = bool(cand_marks & {"zero", "sugarfree", "diet"})
-        if wants_diet != cand_diet:
-            variant_score = 0.2
 
     size_score = 0.5
     if size_n and cand_qty:
@@ -357,6 +409,7 @@ _CANDIDATE_COLUMNS = (
 
 def _sqlite_prefetch(
     session: Session,
+    brand: str,
     brand_n: str,
     query_text: str,
     cap: int,
@@ -364,16 +417,27 @@ def _sqlite_prefetch(
 ) -> list[Any]:
     stmt = select(*_CANDIDATE_COLUMNS)
     if brand_n:
-        pattern = _like_pattern(brand_n)
-        alias_hit = exists().where(
-            SkuAlias.sku_id == Sku.id,
-            SkuAlias.alias.ilike(pattern, escape="\\"),
-        )
-        clauses = [
-            Sku.search_text.ilike(pattern, escape="\\"),
-            Sku.brand.ilike(pattern, escape="\\"),
-            alias_hit,
-        ]
+        clauses = []
+        for key in brand_lookup_keys(brand) or [brand_n]:
+            pattern = _like_pattern(key)
+            clauses.extend(
+                [
+                    Sku.search_text.ilike(pattern, escape="\\"),
+                    Sku.brand.ilike(pattern, escape="\\"),
+                    exists().where(
+                        SkuAlias.sku_id == Sku.id,
+                        SkuAlias.alias.ilike(pattern, escape="\\"),
+                    ),
+                ]
+            )
+        brand_c = compact(brand)
+        if brand_c:
+            clauses.append(func.replace(func.lower(func.coalesce(Sku.brand, "")), " ", "") == brand_c)
+            clauses.append(
+                func.replace(func.lower(func.coalesce(Sku.search_text, "")), " ", "").like(
+                    f"%{brand_c}%"
+                )
+            )
         if widen and query_text:
             for token in query_text.split():
                 if len(token) < 3:
@@ -408,6 +472,9 @@ def _postgres_prefetch(
         return list(rows)
 
     pattern = _like_pattern(brand_n)
+    legacy_pattern = _like_pattern(legacy_norm(brand) or brand_n)
+    raw_pattern = _like_pattern((brand or "").strip().lower() or brand_n)
+    brand_c = compact(brand)
     candidate_sql = """
         SELECT id, off_code, brand, product_name, quantity,
                trim(search_text || ' ' || coalesce((
@@ -420,11 +487,16 @@ def _postgres_prefetch(
             SELECT id, off_code, brand, product_name, quantity, search_text, source
             FROM skus
             WHERE search_text ILIKE :pattern ESCAPE '\\'
+               OR search_text ILIKE :legacy_pattern ESCAPE '\\'
+               OR brand ILIKE :pattern ESCAPE '\\'
+               OR brand ILIKE :raw_pattern ESCAPE '\\'
+               OR replace(lower(coalesce(brand, '')), ' ', '') = :brand_c
             UNION
             SELECT s.id, s.off_code, s.brand, s.product_name, s.quantity, s.search_text, s.source
             FROM sku_aliases AS a
             JOIN skus AS s ON s.id = a.sku_id
             WHERE a.alias ILIKE :pattern ESCAPE '\\'
+               OR a.alias ILIKE :legacy_pattern ESCAPE '\\'
                OR similarity(a.alias, :brand) >= :sim_threshold
         ) AS hits
         ORDER BY similarity(search_text, :rank_text) DESC
@@ -435,6 +507,9 @@ def _postgres_prefetch(
             text(candidate_sql),
             {
                 "pattern": pattern,
+                "legacy_pattern": legacy_pattern,
+                "raw_pattern": raw_pattern,
+                "brand_c": brand_c,
                 "brand": brand,
                 "sim_threshold": PG_BRAND_SIMILARITY,
                 "rank_text": brand_n,
@@ -500,9 +575,9 @@ def load_candidates(
         )
         return _finalize_candidates(session, rows, brand_n, cap, merge_aliases=False)
 
-    rows = _sqlite_prefetch(session, brand_n, query_text, cap, widen=False)
+    rows = _sqlite_prefetch(session, brand, brand_n, query_text, cap, widen=False)
     candidates = _finalize_candidates(session, rows, brand_n, cap)
     if brand_n and len(candidates) < WIDEN_IF_FEWER_THAN and (product_name or variant or size):
-        rows = _sqlite_prefetch(session, brand_n, query_text, cap, widen=True)
+        rows = _sqlite_prefetch(session, brand, brand_n, query_text, cap, widen=True)
         candidates = _finalize_candidates(session, rows, brand_n, cap)
     return candidates
